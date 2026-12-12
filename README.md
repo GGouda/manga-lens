@@ -4,9 +4,9 @@
 
 # Manga Lens
 
-A fast Chrome MV3 extension that shows spoiler-free, chapter-aware character refreshers and portraits while you read English manga on `comix.to`, `mangadex.org`, or any reader site you enable.
+**Spoiler-free manga character identifier and lookup Chrome extension** for `comix.to`, `mangadex.org`, and any English web manga reader you enable.
 
-Hover over any character name in a speech bubble and press **`Shift`** — local **PP-OCRv6 Small** reads the name in a background Web Worker, **AniList / MAL** supplies the portrait and cast bio, and **OpenRouter** streams a concise **Chapter 1 → N** refresher without spoiling anything ahead of where you are.
+Hover over any character name in a speech bubble and press **`Shift`** to see who they are up to your exact chapter — local **PP-OCRv6 Small** reads the name in a background Web Worker, **AniList / MyAnimeList (MAL)** supplies the portrait and cast bio, and **OpenRouter** streams a concise **Chapter 1 → N** refresher without spoiling anything ahead of where you are.
 
 ## Demos
 
@@ -52,6 +52,17 @@ npm run build
 
 - Your OpenRouter API key is stored **only** in your browser's local `chrome.storage.local` and sent directly from your browser to `openrouter.ai` (or your custom endpoint).
 - Speech-bubble OCR runs **100% locally** inside an isolated extension Web Worker via `onnxruntime-web`. Panel crops are only sent to your configured vision fallback model if local OCR cannot read the text or you explicitly click **Wrong? ↻**.
+
+## FAQ
+
+- **How do I check who a manga character is without getting spoiled?**
+  Manga Lens detects the series and chapter number you're currently reading, strips AniList `~!spoiler!~` blocks and secret-identity aliases, and constrains the summary strictly to **Chapter 1 through your current chapter**.
+- **Which manga reader websites are supported?**
+  Works out of the box on `comix.to` and `mangadex.org`, plus any other English manga reader site via the popup's **Enable on this site** button.
+- **What if I read some chapters on my phone or another device?**
+  Manga Lens always assumes you've read Chapters 1 → N whenever you're on Chapter N — it never skips earlier-chapter context just because you didn't read them in this browser.
+- **Do I need a vision API or GPU?**
+  No. Local **PP-OCRv6 Small** runs on CPU via `onnxruntime-web` WASM in a Web Worker, so normal lookups only call a fast text LLM via OpenRouter. Vision fallback is optional and only triggers if OCR misses or you click **Wrong? ↻**.
 
 ## License
 
