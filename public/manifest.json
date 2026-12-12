@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Manga Lens",
+  "version": "0.2.0",
+  "description": "Fast local-OCR + OpenRouter chapter-aware manga character cards with AniList/MAL portraits.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "tabs",
+    "activeTab",
+    "scripting",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://comix.to/*",
+    "https://*.comix.to/*",
+    "https://mangadex.org/*",
+    "https://*.mangadex.org/*",
+    "https://openrouter.ai/*",
+    "https://graphql.anilist.co/*",
+    "https://*.anilist.co/*",
+    "https://api.jikan.moe/*",
+    "https://cdn.myanimelist.net/*",
+    "<all_urls>"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

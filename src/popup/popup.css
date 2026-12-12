@@ -1,0 +1,236 @@
+:root {
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  width: 340px;
+  background: #141416;
+  color: #f2efe9;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.popup {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #2c2c30;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.brand-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 3px solid #e0a458;
+  background: #f2efe9;
+}
+h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #a1a09a;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1c1c20;
+  border: 1px solid #2c2c30;
+  color: #a1a09a;
+}
+.pill.active {
+  background: #2b2419;
+  color: #e0a458;
+  border-color: #e0a458;
+}
+.pill.warn {
+  color: #e2877e;
+  border-color: #6b332e;
+}
+.panel {
+  background: #1c1c20;
+  border: 1px solid #2c2c30;
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.series-name {
+  font-weight: 700;
+  font-size: 14px;
+  color: #f2efe9;
+}
+.muted {
+  color: #a1a09a;
+  font-size: 12px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.field > span {
+  font-size: 11px;
+  color: #a1a09a;
+}
+.field.align-end {
+  justify-content: flex-end;
+}
+input, select {
+  width: 100%;
+  background: #141416;
+  color: #f2efe9;
+  border: 1px solid #2c2c30;
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 2px solid #e0a458;
+  outline-offset: 2px;
+}
+.input-row {
+  display: flex;
+  gap: 6px;
+}
+.row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.tab-actions, .save-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn {
+  appearance: none;
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid #2c2c30;
+  background: #242429;
+  color: #f2efe9;
+}
+.btn.primary {
+  background: #2b2419;
+  color: #e0a458;
+  border-color: #e0a458;
+}
+.btn.primary:hover:not(:disabled) {
+  background: #382e1f;
+}
+.btn.secondary:hover:not(:disabled) {
+  background: #2d2d33;
+}
+.btn.danger {
+  color: #e2877e;
+  border-color: #5c2e2a;
+}
+.btn.icon {
+  flex: 0 0 auto;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.link-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  color: #e0a458;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+.link-btn:hover { text-decoration: underline; }
+.override-form {
+  display: grid;
+  grid-template-columns: 1fr 72px auto;
+  gap: 6px;
+  align-items: end;
+}
+.library-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.library-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #141416;
+  border: 1px solid #2c2c30;
+  border-radius: 4px;
+}
+.library-item-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: #f2efe9;
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #d6d3cb;
+  cursor: pointer;
+}
+.toggle-row input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  accent-color: #e0a458;
+}
+.lib-head-actions, .lib-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.telemetry-line {
+  margin-top: 3px;
+  font-size: 11px;
+}
+.hotkey-note {
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.hidden { display: none !important; }

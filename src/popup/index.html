@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Manga Lens</title>
+  <link rel="stylesheet" href="./popup.css" />
+</head>
+<body>
+  <main class="popup">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1>Manga Lens</h1>
+      </div>
+      <span id="status-pill" class="pill">Checking…</span>
+    </header>
+
+    <section class="panel" aria-labelledby="tab-heading">
+      <div class="panel-head">
+        <h2 id="tab-heading">Current Tab</h2>
+        <button id="toggle-override" type="button" class="link-btn">Edit</button>
+      </div>
+      <div id="tab-summary" class="tab-summary">
+        <div id="series-title" class="series-name">No manga chapter detected</div>
+        <div id="series-meta" class="muted">Open a chapter on comix.to or MangaDex.</div>
+        <div id="telemetry-line" class="muted telemetry-line">0 calls today</div>
+      </div>
+
+      <form id="override-form" class="override-form hidden">
+        <label class="field">
+          <span>Series Title</span>
+          <input id="override-series" type="text" placeholder="e.g. Tokyo Ghoul" />
+        </label>
+        <label class="field">
+          <span>Chapter</span>
+          <input id="override-ch" type="number" step="0.1" min="0" placeholder="10" />
+        </label>
+        <button type="submit" class="btn secondary">Apply</button>
+      </form>
+
+      <div class="tab-actions">
+        <button id="enable-host-btn" type="button" class="btn secondary hidden">Enable on this site</button>
+        <label id="shield-row" class="toggle-row hidden">
+          <input id="spoiler-shield-chk" type="checkbox" />
+          <span>Spoiler Shield (blur portraits)</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="settings-heading">
+      <div class="panel-head">
+        <h2 id="settings-heading">OpenRouter &amp; Local OCR</h2>
+        <a class="link-btn" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">Get key</a>
+      </div>
+
+      <label class="field">
+        <span>OpenRouter API Key</span>
+        <div class="input-row">
+          <input id="api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+          <button id="toggle-key" type="button" class="btn icon">Show</button>
+        </div>
+      </label>
+
+      <label class="field">
+        <span>Synopsis Model (Ch. 1–N, latency-routed)</span>
+        <input id="synopsis-model" type="text" list="synopsis-presets" value="meta-llama/llama-3.3-70b-instruct" />
+        <datalist id="synopsis-presets">
+          <option value="meta-llama/llama-3.3-70b-instruct">Llama 3.3 70B (Fast · Cerebras/Groq)</option>
+          <option value="qwen/qwen3-32b">Qwen3 32B (Fast · Cerebras/Groq)</option>
+          <option value="openai/gpt-4.1-mini">GPT-4.1 Mini (Strong manga lore)</option>
+          <option value="anthropic/claude-3.5-haiku">Claude 3.5 Haiku (Accurate)</option>
+          <option value="deepseek/deepseek-chat-v3-0324">DeepSeek V3 (Cheap &amp; smart)</option>
+        </datalist>
+      </label>
+
+      <div class="row-2">
+        <label class="field">
+          <span>Vision Fallback</span>
+          <input id="vision-model" type="text" list="vision-presets" value="meta-llama/llama-4-scout" />
+          <datalist id="vision-presets">
+            <option value="meta-llama/llama-4-scout">Llama 4 Scout (Fast vision)</option>
+            <option value="openai/gpt-4.1-mini">GPT-4.1 Mini</option>
+            <option value="qwen/qwen2.5-vl-72b-instruct">Qwen2.5 VL 72B</option>
+          </datalist>
+        </label>
+        <label class="field">
+          <span>Hover Hotkey</span>
+          <select id="hotkey">
+            <option value="Shift">Shift (Default)</option>
+            <option value="Alt">Alt</option>
+            <option value="Control">Ctrl</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="toggle-row">
+        <input id="local-ocr-chk" type="checkbox" checked />
+        <span id="local-ocr-label">Local OCR (PP-OCRv6 Small): warming up…</span>
+      </label>
+
+      <div class="save-row">
+        <button id="save-settings-btn" type="button" class="btn primary">Save</button>
+        <button id="test-key-btn" type="button" class="btn secondary">Verify Key</button>
+        <span id="settings-status" class="muted" role="status"></span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="library-heading">
+      <div class="panel-head">
+        <h2 id="library-heading">Cached Rosters &amp; Portraits</h2>
+      </div>
+      <ul id="library-list" class="library-list">
+        <li class="muted">No cached series yet.</li>
+      </ul>
+    </section>
+  </main>
+  <script type="module" src="./popup.ts"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Downloaded ONNX OCR weights (~31 MB, auto-fetched by `npm run build`)
+public/models/*.ort
+public/models/*.txt
+
+# Secrets & environment files (never commit API keys)
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+
+# Logs, OS & editor artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
