@@ -78,6 +78,26 @@ describe('detectReaderPage', () => {
     expect(spa?.ch).toBe(12);
   });
 
+  it('parses atsu.moe chapter URLs and ignores series overview pages', () => {
+    const ch1 = detectReaderPage(
+      'https://atsu.moe/read/hQLA/YYAtG#rs=p:1',
+      'The Hero’s Bereaved Family - Chapter 1',
+      'The Hero’s Bereaved Family - Chapter 1'
+    );
+    expect(ch1).toEqual({
+      seriesId: 'the hero s bereaved family',
+      seriesTitle: 'The Hero’s Bereaved Family',
+      ch: 1,
+      site: 'atsu.moe',
+    });
+
+    const overview = detectReaderPage(
+      'https://atsu.moe/manga/hQLA',
+      'The Hero’s Bereaved Family - Atsumaru'
+    );
+    expect(overview).toBeNull();
+  });
+
   it('parses generic manga reader sites', () => {
     const res = detectReaderPage(
       'https://example-manga.org/read/one-piece/chapter-1044',

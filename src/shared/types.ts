@@ -33,7 +33,7 @@ export const DEFAULT_SETTINGS: Settings = {
   hotkey: 'Shift',
   synopsisModel: 'meta-llama/llama-3.3-70b-instruct',
   visionModel: 'meta-llama/llama-4-scout',
-  enabledHosts: ['comix.to', 'mangadex.org'],
+  enabledHosts: ['comix.to', 'mangadex.org', 'atsu.moe'],
   enableLocalOcr: true,
 };
 

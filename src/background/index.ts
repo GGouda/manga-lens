@@ -52,10 +52,19 @@ function getDb(): Promise<IDBDatabase> {
 
 let cachedSettings: Settings | null = null;
 
+function mergeEnabledHosts(stored?: string[]): string[] {
+  return Array.from(new Set([...DEFAULT_SETTINGS.enabledHosts, ...(Array.isArray(stored) ? stored : [])]));
+}
+
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.settings?.newValue) {
-      cachedSettings = { ...DEFAULT_SETTINGS, ...(changes.settings.newValue as Partial<Settings>) };
+      const next = changes.settings.newValue as Partial<Settings>;
+      cachedSettings = {
+        ...DEFAULT_SETTINGS,
+        ...next,
+        enabledHosts: mergeEnabledHosts(next.enabledHosts),
+      };
     }
   });
 }
@@ -70,6 +79,7 @@ async function getSettings(): Promise<Settings> {
     synopsisModel: raw.synopsisModel || DEFAULT_SETTINGS.synopsisModel,
     visionModel: raw.visionModel || DEFAULT_SETTINGS.visionModel,
     apiBase: raw.apiBase || DEFAULT_SETTINGS.apiBase,
+    enabledHosts: mergeEnabledHosts(raw.enabledHosts),
   };
   cachedSettings = loaded;
   return loaded;
@@ -404,7 +414,7 @@ async function syncDynamicContentScripts(enabledHosts: string[]): Promise<void> 
           id: 'manga-lens-reader',
           js: ['content.js'],
           matches,
-          runAt: 'document_idle',
+          runAt: 'document_start',
         },
       ]);
     }
@@ -910,7 +920,7 @@ async function handleMessage(msg: ExtMessage, sender: chrome.runtime.MessageSend
         return { detected: null };
       }
 
-      const slugMatch = pathname.match(/\/(?:title|manga|comic)\/([^/]+)/i);
+      const slugMatch = pathname.match(/\/(?:title|manga|comic|read)\/([^/]+)/i);
       const hostSlugKey = slugMatch?.[1] ? `${host}::${slugMatch[1]}` : `${host}::${normalizeSeriesKey(msg.title || pathname)}`;
 
       let detected =

@@ -271,6 +271,7 @@ export class HoverCardController {
   private tabGroup: string[] = [];
   private tabResponses = new Map<string, LookupResponse>();
   private pendingTabName: string | null = null;
+  private activeInputEnter: (() => void) | null = null;
 
   constructor(private readonly actions: HoverCardActions, mountParent: HTMLElement = document.documentElement) {
     this.host = document.createElement('div');
@@ -282,6 +283,13 @@ export class HoverCardController {
     style.textContent = CARD_STYLES;
     this.root = document.createElement('div');
     this.shadow.append(style, this.root);
+
+    // Prevent Shadow DOM keyboard/pointer events from leaking (retargeted as <div>) to manga reader shortcuts
+    for (const evt of ['keydown', 'keyup', 'keypress', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'click'] as const) {
+      this.root.addEventListener(evt, (e) => {
+        e.stopPropagation();
+      });
+    }
 
     this.host.addEventListener('mouseenter', () => {
       this.pointerInside = true;
@@ -315,6 +323,10 @@ export class HoverCardController {
     return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
   }
 
+  triggerFocusedInputEnter(): void {
+    this.activeInputEnter?.();
+  }
+
   containsEventTarget(target: EventTarget | null): boolean {
     return target instanceof Node && (target === this.host || this.host.contains(target));
   }
@@ -331,6 +343,7 @@ export class HoverCardController {
   showLoading(x: number, y: number, label = 'Looking up character…'): void {
     this.lastAnchor = { x, y };
     this.currentResponse = null;
+    this.activeInputEnter = null;
     this.root.replaceChildren();
     const pill = document.createElement('div');
     pill.className = 'loading-pill';
@@ -348,6 +361,7 @@ export class HoverCardController {
   showToast(x: number, y: number, label: string): void {
     this.lastAnchor = { x, y };
     this.currentResponse = null;
+    this.activeInputEnter = null;
     this.root.replaceChildren();
     const pill = document.createElement('div');
     pill.className = 'loading-pill';
@@ -397,6 +411,7 @@ export class HoverCardController {
     this.pendingTabName = name;
     this.portraitEl = null;
     this.bioEl = null;
+    this.activeInputEnter = null;
     if (this.tabGroup.length <= 1) {
       this.showLoading(this.lastAnchor.x, this.lastAnchor.y, `Looking up ${name}…`);
       return;
@@ -478,6 +493,7 @@ export class HoverCardController {
     this.currentResponse = { status: 'error', message: subtitle };
     this.portraitEl = null;
     this.bioEl = null;
+    this.activeInputEnter = null;
     this.root.replaceChildren();
 
     const card = document.createElement('div');
@@ -497,19 +513,23 @@ export class HoverCardController {
     sub.textContent = subtitle;
     box.append(title, sub);
 
+    let searchInput: HTMLInputElement | null = null;
     if (this.actions.onSearchLocal) {
       const input = document.createElement('input');
       input.type = 'text';
       input.className = 'search-input';
       input.placeholder = 'Search character name…';
       input.setAttribute('aria-label', 'Search character name');
+      searchInput = input;
 
       const resultsBox = document.createElement('div');
       resultsBox.className = 'search-results';
+      let firstResultName: string | null = null;
 
       const runSearch = async (q: string) => {
         if (!this.actions.onSearchLocal) return;
         const rows = await this.actions.onSearchLocal(q);
+        firstResultName = rows[0]?.displayName ?? null;
         resultsBox.replaceChildren();
         for (const r of rows) {
           const btn = document.createElement('button');
@@ -523,10 +543,21 @@ export class HoverCardController {
         }
       };
 
+      const submitSearch = () => {
+        const target = firstResultName || input.value.trim();
+        if (target) this.actions.onSelectOtherName(target);
+      };
+      this.activeInputEnter = submitSearch;
+
       input.addEventListener('input', () => void runSearch(input.value));
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          submitSearch();
+        }
+      });
       box.append(input, resultsBox);
       void runSearch('');
-      setTimeout(() => input.focus(), 10);
     }
 
     if (opts?.scanVision && this.actions.onRetryVision) {
@@ -544,6 +575,11 @@ export class HoverCardController {
     card.appendChild(box);
     this.root.appendChild(card);
     this.position(x, y);
+    if (searchInput) {
+      const el = searchInput;
+      el.focus({ preventScroll: true });
+      requestAnimationFrame(() => el.focus({ preventScroll: true }));
+    }
   }
 
   hide(): void {
@@ -552,6 +588,7 @@ export class HoverCardController {
     this.currentResponse = null;
     this.portraitEl = null;
     this.bioEl = null;
+    this.activeInputEnter = null;
     this.resetTabGroup();
   }
 
@@ -616,6 +653,7 @@ export class HoverCardController {
     this.root.replaceChildren();
     this.portraitEl = null;
     this.bioEl = null;
+    this.activeInputEnter = null;
     if (!res) return;
 
     const card = document.createElement('div');
@@ -733,6 +771,7 @@ export class HoverCardController {
           const val = inp.value.trim();
           if (val) this.actions.onFixSeries?.(val);
         };
+        this.activeInputEnter = submit;
         applyBtn.addEventListener('click', submit);
         inp.addEventListener('keydown', (ev) => {
           if (ev.key === 'Enter') {
@@ -742,7 +781,7 @@ export class HoverCardController {
         });
         row.append(inp, applyBtn);
         card.appendChild(row);
-        inp.focus();
+        inp.focus({ preventScroll: true });
       });
       actionsRow.appendChild(fixBtn);
     }

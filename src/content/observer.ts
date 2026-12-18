@@ -11,7 +11,7 @@ export interface ReaderObserverCallbacks {
 }
 
 export function extractDomHeading(pathname = location.pathname): string | undefined {
-  const slugMatch = pathname.match(/\/(?:title|manga|comic)\/([^/]+)/i);
+  const slugMatch = pathname.match(/\/(?:title|manga|comic|read)\/([^/]+)/i);
   if (slugMatch?.[1]) {
     const slug = slugMatch[1];
     const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/title/"], a[href*="/manga/"], a[href*="/comic/"]');
@@ -92,13 +92,16 @@ export class ReaderObserver {
     const nodes = document.querySelectorAll('img, canvas');
     let best: HTMLImageElement | HTMLCanvasElement | null = null;
     let bestArea = Number.POSITIVE_INFINITY;
+    let bestCurrent = false;
     for (const el of nodes) {
       if (!isMediaCandidate(el)) continue;
       const rect = el.getBoundingClientRect();
       if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        const isCurrent = Boolean(el.closest('[data-book-scroller="current"]'));
         const area = rect.width * rect.height;
-        if (area < bestArea) {
+        if ((isCurrent && !bestCurrent) || (isCurrent === bestCurrent && area < bestArea)) {
           bestArea = area;
+          bestCurrent = isCurrent;
           best = el;
         }
       }
@@ -129,13 +132,13 @@ export class ReaderObserver {
   }
 
   private checkRouteChange(): void {
-    const url = location.href;
+    const route = `${location.origin}${location.pathname}`;
     const title = document.title;
-    if (url === this.lastUrl && title === this.lastTitle) return;
-    this.lastUrl = url;
+    if (route === this.lastUrl && title === this.lastTitle) return;
+    this.lastUrl = route;
     this.lastTitle = title;
     const ogTitle = document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.content;
     const domHeading = extractDomHeading(location.pathname);
-    this.callbacks.onPageChanged(url, title, ogTitle, domHeading);
+    this.callbacks.onPageChanged(location.href, title, ogTitle, domHeading);
   }
 }

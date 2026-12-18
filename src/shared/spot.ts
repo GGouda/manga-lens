@@ -24,7 +24,7 @@ export function normalizeSeriesKey(title: string): string {
     .replace(/^read\s+(?=\S)/i, '')
     .replace(/\b(chapter|ch\.?|episode|ep\.?)\s*\d+(\.\d+)?.*$/i, '')
     .replace(/\bvol(?:ume)?\.?\s*\d+(?:\.\d+)?\b/gi, '')
-    .replace(/\s*[-–—|:]\s*(comix(?:\.to)?|mangadex|read\s+manga|manga\s+online).*$/i, '')
+    .replace(/\s*[-–—|:]\s*(comix(?:\.to)?|mangadex|atsu(?:\.moe)?|atsumaru|read\s+manga|manga\s+online).*$/i, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
   return cleaned || 'unknown-series';

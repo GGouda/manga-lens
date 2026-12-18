@@ -16,6 +16,32 @@ import { checkCanvasTextPresence } from './textPrefilter';
 
 let contextDead = false;
 let activeCard: HoverCardController | null = null;
+let activeDismiss: (() => void) | null = null;
+
+// Register at document_start before page scripts so site capture/bubble keyboard shortcuts never hijack our Shadow DOM inputs
+for (const evt of ['keydown', 'keyup', 'keypress'] as const) {
+  window.addEventListener(
+    evt,
+    (e) => {
+      if (contextDead || !activeCard?.isVisible()) return;
+      if (evt === 'keydown' && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        activeDismiss?.();
+        return;
+      }
+      if (!activeCard.isInputFocused()) return;
+      if (evt === 'keydown' && e.key === 'Enter') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        activeCard.triggerFocusedInputEnter();
+        return;
+      }
+      e.stopImmediatePropagation();
+    },
+    { capture: true }
+  );
+}
 
 async function sendMsg<T = unknown>(msg: ExtMessage): Promise<T> {
   if (contextDead || !chrome.runtime?.id) {
@@ -266,6 +292,15 @@ function startReader(initialSettings: Settings): void {
     }
   };
 
+  const routeKey = (rawUrl: string): string => {
+    try {
+      const u = new URL(rawUrl);
+      return `${u.origin}${u.pathname}`;
+    } catch {
+      return rawUrl.split('#')[0];
+    }
+  };
+
   const registerPage = async (url: string, title: string, ogTitle?: string, domHeading?: string) => {
     const res = await sendMsg<{
       detected: { seriesId: string; seriesTitle: string; ch: number } | null;
@@ -278,7 +313,8 @@ function startReader(initialSettings: Settings): void {
     }).catch(() => null);
 
     if (!res?.detected) return false;
-    if ((currentSeriesId && currentSeriesId !== res.detected.seriesId) || (lastRegisteredUrl && lastRegisteredUrl !== url)) {
+    const nextRoute = routeKey(url);
+    if ((currentSeriesId && currentSeriesId !== res.detected.seriesId) || (lastRegisteredUrl && lastRegisteredUrl !== nextRoute)) {
       spatialCache.clear();
       cancelActiveLookup();
       card.hide();
@@ -286,26 +322,26 @@ function startReader(initialSettings: Settings): void {
     currentSeriesId = res.detected.seriesId;
     currentSeriesTitle = res.detected.seriesTitle;
     currentCh = res.detected.ch;
-    lastRegisteredUrl = url;
+    lastRegisteredUrl = nextRoute;
     observer.setCurrentChapter(currentCh);
     return true;
   };
 
   const ensureSeriesInfo = async () => {
-    if (currentSeriesId && lastRegisteredUrl === location.href) return;
+    if (currentSeriesId && lastRegisteredUrl === routeKey(location.href)) return;
     const ogTitle = document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.content;
     const domHeading = extractDomHeading(location.pathname);
     const ok = await registerPage(location.href, document.title, ogTitle, domHeading);
     if (!ok && document.title.trim()) {
       const cleaned = document.title
-        .replace(/\s*[-–—|:]\s*(comix(?:\.to)?|mangadex|read\s+.*online).*$/i, '')
+        .replace(/\s*[-–—|:]\s*(comix(?:\.to)?|mangadex|atsu(?:\.moe)?|atsumaru|read\s+.*online).*$/i, '')
         .replace(/\b(?:chapter|ch\.?)\s*\d+(?:\.\d+)?.*$/i, '')
         .replace(/^read\s+(?=\S)/i, '')
         .trim();
       currentSeriesTitle = cleaned || document.title.trim();
       currentSeriesId = normalizeSeriesKey(currentSeriesTitle);
       currentCh = 0;
-      lastRegisteredUrl = location.href;
+      lastRegisteredUrl = routeKey(location.href);
     }
   };
 
@@ -364,13 +400,17 @@ function startReader(initialSettings: Settings): void {
         currentSeriesId = res.detected.seriesId;
         currentSeriesTitle = res.detected.seriesTitle;
         currentCh = res.detected.ch;
-        lastRegisteredUrl = location.href;
+        lastRegisteredUrl = routeKey(location.href);
         observer.setCurrentChapter(currentCh);
         card.hide();
       }
     },
   });
   activeCard = card;
+  activeDismiss = () => {
+    cancelActiveLookup();
+    card.hide();
+  };
 
   const observer = new ReaderObserver({
     onPageChanged: (url, title, ogTitle, domHeading) => {
@@ -415,7 +455,7 @@ function startReader(initialSettings: Settings): void {
     isTabSwitchLookup = false;
     card.resetTabGroup();
 
-    if (!forceVision && currentSeriesId && lastRegisteredUrl === location.href) {
+    if (!forceVision && currentSeriesId && lastRegisteredUrl === routeKey(location.href)) {
       const cached = spatialCache.find(currentSeriesId, currentCh, media.imgKey, normU, normV, 0.035);
       if (cached) {
         lastHoveredSpot = { ch: currentCh, img: media.imgIndex };
@@ -436,7 +476,7 @@ function startReader(initialSettings: Settings): void {
     card.showLoading(x, y, forceVision ? 'Scanning with AI…' : 'Looking up character…');
 
     try {
-      if (!currentSeriesId || lastRegisteredUrl !== location.href) {
+      if (!currentSeriesId || lastRegisteredUrl !== routeKey(location.href)) {
         await ensureSeriesInfo();
       }
       if (seq !== lookupSeq || contextDead || !currentSeriesId) return;
@@ -618,6 +658,13 @@ function startReader(initialSettings: Settings): void {
     card.hide();
   });
 
+  window.addEventListener('hashchange', () => {
+    if (card.isVisible() || lookupInFlight) {
+      cancelActiveLookup();
+      card.hide();
+    }
+  });
+
   document.addEventListener(
     'scroll',
     () => {
@@ -671,9 +718,16 @@ function startReader(initialSettings: Settings): void {
       currentSeriesId =
         typeof msg.seriesId === 'string' && msg.seriesId ? msg.seriesId : normalizeSeriesKey(msg.seriesTitle);
       currentCh = msg.ch;
-      lastRegisteredUrl = location.href;
+      lastRegisteredUrl = routeKey(location.href);
       observer.setCurrentChapter(currentCh);
     }
+  });
+}
+
+async function waitForDomReady(): Promise<void> {
+  if (document.readyState !== 'loading') return;
+  await new Promise<void>((resolve) => {
+    document.addEventListener('DOMContentLoaded', () => resolve(), { once: true });
   });
 }
 
@@ -691,12 +745,16 @@ async function bootstrap(): Promise<void> {
   if (!check) return;
 
   if (check.enabled) {
+    await waitForDomReady();
     startReader(check.settings);
   } else {
     chrome.runtime.onMessage.addListener((msg: Record<string, unknown>) => {
       if (msg.type === 'HOST_ENABLED') {
-        void sendMsg<{ enabled: boolean; settings: Settings }>({ type: 'CHECK_HOST_ENABLED', host }).then((next) => {
-          if (next?.enabled) startReader(next.settings);
+        void sendMsg<{ enabled: boolean; settings: Settings }>({ type: 'CHECK_HOST_ENABLED', host }).then(async (next) => {
+          if (next?.enabled) {
+            await waitForDomReady();
+            startReader(next.settings);
+          }
         });
       }
     });

@@ -5,7 +5,7 @@ export interface DetectedPage {
   seriesTitle: string;
   ch: number;
   chapterUnknown?: boolean;
-  site: 'comix.to' | 'mangadex.org' | 'generic';
+  site: 'comix.to' | 'mangadex.org' | 'atsu.moe' | 'generic';
 }
 
 const CHAPTER_PATTERNS = [
@@ -49,11 +49,11 @@ function extractChapterFromText(text: string): number | null {
   return null;
 }
 
-const BARE_SITE_RE = /^(?:comix(?:\.to)?|mangadex|read\s+manga(?:\s+online)?|manga\s+online|home)$/i;
+const BARE_SITE_RE = /^(?:comix(?:\.to)?|mangadex|atsu(?:\.moe)?|atsumaru|read\s+manga(?:\s+online)?|manga\s+online|home)$/i;
 
 function cleanTitle(raw: string): string {
   const cleaned = raw
-    .replace(/\s*[-–—|:]\s*(comix(?:\.to)?|mangadex|read\s+.*online).*$/i, '')
+    .replace(/\s*[-–—|:]\s*(comix(?:\.to)?|mangadex|atsu(?:\.moe)?|atsumaru|read\s+.*online).*$/i, '')
     // Handle chapter-first titles like "Chapter 12 - Jujutsu Kaisen" or "Ch. 120 - Frieren"
     .replace(/^(?:vol(?:ume)?\.?\s*\d+(?:\.\d+)?\s+)?(?:chapter|ch\.?|ep(?:isode)?\.?)\s*\d+(?:\.\d+)?\s*(?:\([^)]*\)\s*)?[-–—|:]\s*/i, '')
     // Handle chapter-last titles like "Jujutsu Kaisen - Ch. 120" or "Jujutsu Kaisen Vol. 5 Chapter 42"
@@ -120,6 +120,22 @@ export function detectReaderPage(
       ch: ch ?? 0,
       ...(ch === null ? { chapterUnknown: true } : {}),
       site: 'mangadex.org',
+    };
+  }
+
+  if (host === 'atsu.moe' || host.endsWith('.atsu.moe')) {
+    if (!/\/read\/[^/]+\/[^/]+/i.test(path)) return null;
+    const ch =
+      extractChapterFromText(docTitle || '') ??
+      (ogTitle ? extractChapterFromText(ogTitle) : null) ??
+      extractChapterFromText(path);
+    const seriesTitle = docClean || headingClean || ogClean || 'Unknown Series';
+    return {
+      seriesId: normalizeSeriesKey(seriesTitle),
+      seriesTitle,
+      ch: ch ?? 0,
+      ...(ch === null ? { chapterUnknown: true } : {}),
+      site: 'atsu.moe',
     };
   }
 

@@ -69,7 +69,7 @@ function renderTabState(state: ReaderTabState, settings: Settings): void {
     seriesTitleEl.textContent = 'No manga chapter detected';
     seriesMetaEl.textContent = state.host
       ? `On ${state.host} — open a chapter or click Edit.`
-      : 'Open a chapter on comix.to or MangaDex.';
+      : 'Open a chapter on comix.to, MangaDex, or atsu.moe.';
   }
 
   const tabActionsEl = enableHostBtn.parentElement;
