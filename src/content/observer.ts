@@ -40,6 +40,8 @@ export class ReaderObserver {
   private mediaIndexMap = new WeakMap<Element, number>();
   private nextMediaIndex = 0;
   private titleObs: MutationObserver | null = null;
+  private checkTimers: ReturnType<typeof setTimeout>[] = [];
+  private navCleanup: (() => void) | null = null;
   private lastUrl = '';
   private lastTitle = '';
   private currentCh = 0;
@@ -120,15 +122,34 @@ export class ReaderObserver {
     }
 
     const scheduleCheck = () => {
-      setTimeout(() => this.checkRouteChange(), 120);
-      setTimeout(() => this.checkRouteChange(), 450);
+      for (const id of this.checkTimers) clearTimeout(id);
+      this.checkTimers = [
+        setTimeout(() => this.checkRouteChange(), 120),
+        setTimeout(() => this.checkRouteChange(), 450),
+      ];
     };
     const nav = (window as unknown as { navigation?: EventTarget }).navigation;
     nav?.addEventListener?.('navigate', scheduleCheck);
     nav?.addEventListener?.('navigatesuccess', scheduleCheck);
     window.addEventListener('popstate', scheduleCheck);
+    this.navCleanup = () => {
+      nav?.removeEventListener?.('navigate', scheduleCheck);
+      nav?.removeEventListener?.('navigatesuccess', scheduleCheck);
+      window.removeEventListener('popstate', scheduleCheck);
+    };
 
     this.checkRouteChange();
+  }
+
+  destroy(): void {
+    if (!this.active) return;
+    this.active = false;
+    this.titleObs?.disconnect();
+    this.titleObs = null;
+    for (const id of this.checkTimers) clearTimeout(id);
+    this.checkTimers = [];
+    this.navCleanup?.();
+    this.navCleanup = null;
   }
 
   private checkRouteChange(): void {

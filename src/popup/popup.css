@@ -121,13 +121,66 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
 }
 .row-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   gap: 8px;
+}
+.row-equal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.provider-tabs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 0.8fr);
+  gap: 4px;
+  padding: 3px;
+  background: #141416;
+  border: 1px solid #2c2c30;
+  border-radius: 5px;
+}
+.provider-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: transparent;
+  color: #a1a09a;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 5px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.provider-tab:hover {
+  color: #f2efe9;
+}
+.provider-tab.active {
+  background: #2b2419;
+  color: #e0a458;
+  border-color: rgba(224, 164, 88, 0.55);
+}
+.key-check {
+  display: none;
+  font-size: 10.5px;
+  color: #e0a458;
+}
+.provider-tab.has-key .key-check {
+  display: inline;
+}
+.provider-tab.has-key .key-check::before {
+  content: "\2713";
 }
 .tab-actions, .save-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+#settings-status.status-error {
+  flex-basis: 100%;
 }
 .btn {
   appearance: none;
@@ -233,4 +286,11 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
   font-size: 10.5px;
   line-height: 1.3;
 }
+#settings-status {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.status-ok { color: #e0a458; }
+.status-error { color: #e2877e; }
 .hidden { display: none !important; }

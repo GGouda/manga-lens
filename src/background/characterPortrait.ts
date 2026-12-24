@@ -24,6 +24,12 @@ const PREWARM_PORTRAIT_LIMIT = 60;
 const PREWARM_CONCURRENCY = 4;
 
 let anilistCooldownUntil = 0;
+let jikanCooldownUntil = 0;
+
+export function resetPortraitRateLimits(): void {
+  anilistCooldownUntil = 0;
+  jikanCooldownUntil = 0;
+}
 
 interface PortraitFlightMaps {
   rosters: Map<string, Promise<SeriesRosterRecord | null>>;
@@ -65,6 +71,27 @@ export function foldRomanization(norm: string): string {
     .replace(/uu/g, 'u')
     .replace(/ii/g, 'i')
     .replace(/c(?=[aou])/g, 'k');
+}
+
+function foldKoreanToken(tok: string): string {
+  if (tok.length < 4) return tok;
+  return tok
+    .replace(/yeong/g, 'yung')
+    .replace(/young/g, 'yung')
+    .replace(/seong/g, 'sung')
+    .replace(/jeong/g, 'jung')
+    .replace(/hyeon/g, 'hyun')
+    .replace(/kyeong/g, 'kyung')
+    .replace(/eu/g, 'u')
+    .replace(/eo/g, 'u')
+    .replace(/ae/g, 'e');
+}
+
+export function foldKoreanRomanization(norm: string): string {
+  return foldRomanization(norm)
+    .split(' ')
+    .map(foldKoreanToken)
+    .join(' ');
 }
 
 export function normalizeMatchName(raw: string): string {
@@ -171,6 +198,14 @@ function scoreEntryDetailed(
   if (queryNorm === fullNorm) return { score: 100, matchVia: 'full' };
   if (queryFold === fullFold) return { score: 95, matchVia: 'full' };
   if (queryCompact.length >= 4 && queryCompact === fullCompact) return { score: 93, matchVia: 'full' };
+  const queryKo = foldKoreanRomanization(queryNorm);
+  const fullKo = foldKoreanRomanization(fullNorm);
+  if (queryKo !== queryFold || fullKo !== fullFold) {
+    if (queryKo === fullKo) return { score: 92, matchVia: 'full' };
+    if (compactName(queryKo).length >= 5 && compactName(queryKo) === compactName(fullKo)) {
+      return { score: 90, matchVia: 'full' };
+    }
+  }
 
   const altNorms = entry.alternatives.map(normalizeMatchName).filter(Boolean);
   for (const alt of altNorms) {
@@ -218,6 +253,16 @@ function scoreEntryDetailed(
   }
   if (qFoldTokens.length > 0 && qFoldTokens.every((qt) => fullFoldTokens.some((ft) => fuzzyOcrTokenMatch(qt, ft)))) {
     return { score: 56, matchVia: 'full' };
+  }
+  const qKoTokens = significantTokens(queryKo);
+  const fullKoTokens = fullKo.split(' ');
+  const fullKoCompact = compactName(fullKo);
+  if (
+    qKoTokens.length > 0 &&
+    (queryKo !== queryFold || fullKo !== fullFold) &&
+    qKoTokens.every((qt) => fullKoTokens.includes(qt) || (qt.length >= 5 && fullKoCompact.includes(qt)))
+  ) {
+    return { score: 70 + Math.min(5, qKoTokens.length), matchVia: 'full' };
   }
   for (const alt of altNorms) {
     const altFold = foldRomanization(alt);
@@ -855,7 +900,9 @@ async function searchAniListCharacterInSeries(
     }
   }
 
-  return matchRosterCharacter(queryNames, scoped);
+  const detail = matchRosterCharacterDetailed(queryNames, scoped, { allowPlaceholder: true });
+  if (!detail || detail.hitSpoilerAlt) return null;
+  return detail.entry;
 }
 
 async function fetchJikanFallbackPortrait(
@@ -863,6 +910,14 @@ async function fetchJikanFallbackPortrait(
   malId: number | null,
   queryNames: string[]
 ): Promise<{ matched: RosterEntry | null; malId: number | null; roster: RosterEntry[] }> {
+  if (Date.now() < jikanCooldownUntil) {
+    return { matched: null, malId, roster: [] };
+  }
+  const recordJikan429 = (res: Response) => {
+    const retryAfter = Number.parseFloat(res.headers.get('Retry-After') ?? '');
+    const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.max(retryAfter * 1000, 10_000) : 15_000;
+    jikanCooldownUntil = Date.now() + waitMs;
+  };
   const deadline = Date.now() + JIKAN_TOTAL_TIMEOUT_MS;
   const remainingMs = () => deadline - Date.now();
 
@@ -876,6 +931,10 @@ async function fetchJikanFallbackPortrait(
       const searchRes = await fetch(`${JIKAN_BASE}/manga?q=${encodeURIComponent(clean)}&limit=5`, {
         signal: AbortSignal.timeout(budget),
       });
+      if (searchRes.status === 429) {
+        recordJikan429(searchRes);
+        return { matched: null, malId: null, roster: [] };
+      }
       if (!searchRes.ok) return { matched: null, malId: null, roster: [] };
       const searchJson = (await searchRes.json()) as {
         data?: Array<{
@@ -908,10 +967,15 @@ async function fetchJikanFallbackPortrait(
     const charsRes = await fetch(`${JIKAN_BASE}/manga/${targetMalId}/characters`, {
       signal: AbortSignal.timeout(charsBudget),
     });
+    if (charsRes.status === 429) {
+      recordJikan429(charsRes);
+      return { matched: null, malId: targetMalId, roster: [] };
+    }
     if (!charsRes.ok) return { matched: null, malId: targetMalId, roster: [] };
     const charsJson = (await charsRes.json()) as {
       data?: Array<{
         character?: {
+          mal_id?: number;
           name?: string;
           images?: { webp?: { image_url?: string }; jpg?: { image_url?: string } };
         };
@@ -920,17 +984,52 @@ async function fetchJikanFallbackPortrait(
 
     const seen = new Set<string>();
     const roster: RosterEntry[] = [];
+    const malIdByKey = new Map<string, number>();
     for (const item of charsJson.data ?? []) {
       const name = item.character?.name ? flipMalName(item.character.name) : '';
       const imageUrl = item.character?.images?.webp?.image_url || item.character?.images?.jpg?.image_url || '';
-      if (!name || isPlaceholderPortraitUrl(imageUrl)) continue;
+      if (!name) continue;
       const key = normalizeMatchName(name);
-      if (seen.has(key)) continue;
+      if (!key || seen.has(key)) continue;
       seen.add(key);
-      roster.push({ name, alternatives: [], imageUrl, source: 'MAL' });
+      if (typeof item.character?.mal_id === 'number') {
+        malIdByKey.set(key, item.character.mal_id);
+      }
+      roster.push({
+        name,
+        alternatives: [],
+        imageUrl: isPlaceholderPortraitUrl(imageUrl) ? '' : imageUrl,
+        source: 'MAL',
+      });
+    }
+    const matchedDetail = matchRosterCharacterDetailed(queryNames, roster, { allowPlaceholder: true });
+    let matched = matchedDetail && !matchedDetail.hitSpoilerAlt ? matchedDetail.entry : null;
+    if (matched && !matched.description) {
+      const charMalId = malIdByKey.get(normalizeMatchName(matched.name));
+      const aboutBudget = remainingMs();
+      if (charMalId && aboutBudget >= 400 && Date.now() >= jikanCooldownUntil) {
+        try {
+          const charRes = await fetch(`${JIKAN_BASE}/characters/${charMalId}`, {
+            signal: AbortSignal.timeout(aboutBudget),
+          });
+          if (charRes.status === 429) {
+            recordJikan429(charRes);
+          } else if (charRes.ok) {
+            const charJson = (await charRes.json()) as { data?: { about?: string | null } };
+            const desc = cleanReferenceBio(charJson.data?.about);
+            if (desc) {
+              matched = { ...matched, description: desc };
+              const idx = roster.findIndex((r) => normalizeMatchName(r.name) === normalizeMatchName(matched!.name));
+              if (idx >= 0) roster[idx] = matched;
+            }
+          }
+        } catch {
+          // ignore optional bio fetch timeout
+        }
+      }
     }
     return {
-      matched: matchRosterCharacter(queryNames, roster),
+      matched,
       malId: targetMalId,
       roster,
     };
@@ -957,12 +1056,30 @@ export interface PortraitLookupDetail {
 }
 
 function mergeRosterEntries(existing: RosterEntry[], additions: RosterEntry[]): RosterEntry[] {
-  const seen = new Set(existing.map((e) => normalizeMatchName(e.name)));
+  const idxByKey = new Map<string, number>();
   const merged = [...existing];
+  for (let i = 0; i < merged.length; i++) {
+    const key = normalizeMatchName(merged[i].name);
+    if (key) idxByKey.set(key, i);
+  }
   for (const entry of additions) {
     const key = normalizeMatchName(entry.name);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    if (!key) continue;
+    const prevIdx = idxByKey.get(key);
+    if (prevIdx !== undefined) {
+      const prev = merged[prevIdx];
+      const nextImage = prev.imageUrl || entry.imageUrl;
+      const nextDesc = prev.description || entry.description;
+      if (nextImage !== prev.imageUrl || nextDesc !== prev.description) {
+        merged[prevIdx] = {
+          ...prev,
+          imageUrl: nextImage,
+          ...(nextDesc ? { description: nextDesc } : {}),
+        };
+      }
+      continue;
+    }
+    idxByKey.set(key, merged.length);
     merged.push(entry);
   }
   return merged;
@@ -992,6 +1109,7 @@ export async function lookupCharacterPortraitDetailed(
     : null;
 
   if (!detail || !detail.entry.imageUrl) {
+    const prevDetail = detail;
     const matched = await searchAniListCharacterInSeries(
       cleanQueries,
       rosterRec?.anilistMediaId ?? null,
@@ -999,15 +1117,27 @@ export async function lookupCharacterPortraitDetailed(
       seriesTitle
     );
     if (matched) {
+      const enriched: RosterEntry = {
+        ...matched,
+        imageUrl: matched.imageUrl || prevDetail?.entry.imageUrl || '',
+        description: matched.description || prevDetail?.entry.description,
+      };
       if (rosterRec) {
-        const nextRoster = mergeRosterEntries(rosterRec.roster, [matched]);
+        const nextRoster = mergeRosterEntries(rosterRec.roster, [enriched]);
         void putSeriesRoster(db, { ...rosterRec, roster: nextRoster }).catch(() => {});
       }
-      detail = matchRosterCharacterDetailed(cleanQueries, [matched], { allowPlaceholder: true });
+      const nextDetail = matchRosterCharacterDetailed(cleanQueries, [enriched], { allowPlaceholder: true });
+      if (nextDetail) {
+        detail =
+          prevDetail && normalizeMatchName(prevDetail.entry.name) === normalizeMatchName(enriched.name)
+            ? { ...nextDetail, tied: prevDetail.tied, alternateMatches: prevDetail.alternateMatches }
+            : nextDetail;
+      }
     }
   }
 
   if (!detail || !detail.entry.imageUrl) {
+    const prevDetail = detail;
     const jikan = await fetchJikanFallbackPortrait(seriesTitle, rosterRec?.malId ?? null, cleanQueries);
     if (jikan.roster.length > 0) {
       const baseRoster = rosterRec?.roster ?? [];
@@ -1022,10 +1152,17 @@ export async function lookupCharacterPortraitDetailed(
       }).catch(() => {});
     }
     if (jikan.matched) {
-      const prevBio = detail?.entry.description;
-      detail = matchRosterCharacterDetailed(cleanQueries, [
-        { ...jikan.matched, description: jikan.matched.description || prevBio },
-      ]);
+      const enriched: RosterEntry = {
+        ...jikan.matched,
+        description: jikan.matched.description || prevDetail?.entry.description,
+      };
+      const nextDetail = matchRosterCharacterDetailed(cleanQueries, [enriched], { allowPlaceholder: true });
+      if (nextDetail) {
+        detail =
+          prevDetail && normalizeMatchName(prevDetail.entry.name) === normalizeMatchName(enriched.name)
+            ? { ...nextDetail, tied: prevDetail.tied, alternateMatches: prevDetail.alternateMatches }
+            : nextDetail;
+      }
     }
   }
 

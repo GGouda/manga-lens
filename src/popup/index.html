@@ -50,38 +50,95 @@
 
     <section class="panel" aria-labelledby="settings-heading">
       <div class="panel-head">
-        <h2 id="settings-heading">OpenRouter &amp; Local OCR</h2>
-        <a class="link-btn" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">Get key</a>
+        <h2 id="settings-heading">Providers &amp; Local OCR</h2>
+        <a id="get-key-link" class="link-btn" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">Get key</a>
       </div>
 
+      <div class="provider-tabs" role="tablist" aria-label="Configure provider">
+        <button type="button" class="provider-tab active" role="tab" aria-selected="true" data-provider="openrouter">
+          OpenRouter<span class="key-check" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="provider-tab" role="tab" aria-selected="false" data-provider="opencode_zen">
+          OpenCode Zen<span class="key-check" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="provider-tab" role="tab" aria-selected="false" data-provider="custom">
+          Custom<span class="key-check" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div class="row-equal">
+        <label class="field">
+          <span>Primary Provider</span>
+          <select id="primary-provider">
+            <option value="openrouter">OpenRouter</option>
+            <option value="opencode_zen">OpenCode Zen</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Auto-Fallback</span>
+          <select id="fallback-provider">
+            <option value="none">None</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="opencode_zen">OpenCode Zen</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+      </div>
+
+      <label id="api-base-field" class="field hidden">
+        <span>Base URL (HTTPS or localhost)</span>
+        <input id="api-base" type="url" placeholder="https://example.com/v1" autocomplete="off" spellcheck="false" />
+      </label>
+
       <label class="field">
-        <span>OpenRouter API Key</span>
+        <span id="api-key-label">OpenRouter API Key</span>
         <div class="input-row">
           <input id="api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
-          <button id="toggle-key" type="button" class="btn icon">Show</button>
+          <button id="toggle-key" type="button" class="btn icon" aria-pressed="false">Show</button>
         </div>
       </label>
 
       <label class="field">
-        <span>Synopsis Model (Ch. 1–N, latency-routed)</span>
-        <input id="synopsis-model" type="text" list="synopsis-presets" value="meta-llama/llama-3.3-70b-instruct" />
+        <span id="synopsis-model-label">Synopsis Model (Ch. 1–N, latency-routed)</span>
+        <input id="synopsis-model" type="text" list="synopsis-presets" value="deepseek/deepseek-v4.1-flash-1214" />
         <datalist id="synopsis-presets">
-          <option value="meta-llama/llama-3.3-70b-instruct">Llama 3.3 70B (Fast · Cerebras/Groq)</option>
-          <option value="qwen/qwen3-32b">Qwen3 32B (Fast · Cerebras/Groq)</option>
-          <option value="openai/gpt-4.1-mini">GPT-4.1 Mini (Strong manga lore)</option>
-          <option value="anthropic/claude-3.5-haiku">Claude 3.5 Haiku (Accurate)</option>
-          <option value="deepseek/deepseek-chat-v3-0324">DeepSeek V3 (Cheap &amp; smart)</option>
+          <option value="deepseek/deepseek-v4.1-flash-1214">DeepSeek V4.1 Flash ($0.012/$0.12 · 552B MoE · Best value)</option>
+          <option value="qwen/qwen4-35b-a3b">Qwen4 35B A3B ($0.02/$0.15 · Ultra-fast)</option>
+          <option value="mistralai/mistral-5-nano">Mistral 5 Nano ($0.042/$0.12 · 95B MoE · Fast)</option>
+          <option value="mistralai/mistral-5-flash">Mistral 5 Flash ($0.084/$0.24 · Fast)</option>
+          <option value="openai/gpt-6-luna">GPT-6 Luna ($0.10/$0.50 · Strong manga lore)</option>
+          <option value="anthropic/claude-haiku-5.5">Claude Haiku 5.5 ($0.10/$0.50 · Best anti-spoiler)</option>
+          <option value="openrouter/free">OpenRouter Free Router (Free · rate-limited)</option>
+        </datalist>
+        <datalist id="opencode-synopsis-presets">
+          <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash ($0.12/$0.48 · Vision)</option>
+          <option value="claude-haiku-5-5">Claude Haiku 5.5 ($0.10/$0.50 · Vision)</option>
+          <option value="qwen3.8-omni-flash">Qwen3.8 Omni Flash ($0.113/$0.382 · Vision)</option>
+          <option value="glm-5.3-flash">GLM 5.3 Flash ($0.15/$0.50 · Vision)</option>
+          <option value="minimax-m3.1-flash">MiniMax M3.1 Flash ($0.15/$0.60 · Vision)</option>
+          <option value="deepseek-v4.1-flash-free">DeepSeek V4.1 Flash Free (Free · limited external quota)</option>
+          <option value="mimo-v2.6-flash-free">MiMo V2.6 Flash Free (Free · limited external quota)</option>
         </datalist>
       </label>
 
       <div class="row-2">
         <label class="field">
           <span>Vision Fallback</span>
-          <input id="vision-model" type="text" list="vision-presets" value="meta-llama/llama-4-scout" />
+          <input id="vision-model" type="text" list="vision-presets" value="deepseek/deepseek-v4.1-flash-1214" />
           <datalist id="vision-presets">
-            <option value="meta-llama/llama-4-scout">Llama 4 Scout (Fast vision)</option>
-            <option value="openai/gpt-4.1-mini">GPT-4.1 Mini</option>
-            <option value="qwen/qwen2.5-vl-72b-instruct">Qwen2.5 VL 72B</option>
+            <option value="deepseek/deepseek-v4.1-flash-1214">DeepSeek V4.1 Flash ($0.012/$0.12 · Fast vision)</option>
+            <option value="qwen/qwen4-35b-a3b">Qwen4 35B A3B ($0.02/$0.15 · Fast vision)</option>
+            <option value="mistralai/mistral-5-nano">Mistral 5 Nano ($0.042/$0.12 · Fast vision)</option>
+            <option value="openai/gpt-6-luna">GPT-6 Luna ($0.10/$0.50)</option>
+            <option value="openrouter/free">OpenRouter Free Router (Free)</option>
+          </datalist>
+          <datalist id="opencode-vision-presets">
+            <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash ($0.12/$0.48 · Vision)</option>
+            <option value="claude-haiku-5-5">Claude Haiku 5.5 ($0.10/$0.50 · Vision)</option>
+            <option value="glm-5.3-flash">GLM 5.3 Flash ($0.15/$0.50 · Vision)</option>
+            <option value="deepseek-v4.1-flash-free">DeepSeek V4.1 Flash Free (Free · limited external quota)</option>
+            <option value="mimo-v2.6-flash-free">MiMo V2.6 Flash Free (Free · limited external quota)</option>
           </datalist>
         </label>
         <label class="field">

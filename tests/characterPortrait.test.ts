@@ -5,11 +5,13 @@ import {
   isPortraitEligible,
   lookupCharacterPortraitDetailed,
   matchRosterCharacterDetailed,
+  resetPortraitRateLimits,
 } from '../src/background/characterPortrait';
 import { clearSeries, getCachedPortrait, openDb, putSeriesRoster } from '../src/background/db';
 import type { RosterEntry } from '../src/shared/types';
 
 afterEach(() => {
+  resetPortraitRateLimits();
   vi.restoreAllMocks();
 });
 
@@ -144,6 +146,44 @@ describe('characterPortrait v2 reliability & spoiler safety', () => {
 
     await clearSeries(db, 'tokyo-ghoul');
     expect(await getCachedPortrait(db, 'https://s4.anilist.co/touka.jpg')).toBeUndefined();
+    db.close();
+  });
+
+  it('matches Korean/manhwa romanization variants (Sung Jin-Woo vs Seong Jinwoo)', () => {
+    const manhwaRoster: RosterEntry[] = [
+      {
+        name: 'Sung Jin-Woo',
+        alternatives: [],
+        favourites: 12000,
+        imageUrl: 'https://s4.anilist.co/jinwoo.jpg',
+        source: 'AniList',
+      },
+    ];
+    expect(matchRosterCharacterDetailed(['Seong Jinwoo'], manhwaRoster)?.entry.name).toBe('Sung Jin-Woo');
+    expect(matchRosterCharacterDetailed(['Jinwoo'], manhwaRoster)?.entry.name).toBe('Sung Jin-Woo');
+  });
+
+  it('backs off Jikan requests after 429 instead of hammering the endpoint', async () => {
+    const db = await openDb();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: { Page: { media: [] } } }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: { Page: { characters: [] } } }), { status: 200 })
+      )
+      .mockResolvedValueOnce(new Response('Too Many Requests', { status: 429, headers: { 'Retry-After': '15' } }));
+
+    await lookupCharacterPortraitDetailed(db, 'jikan-rl-test', 'Obscure Test Manga', ['Taro']);
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes('api.jikan.moe')).length).toBe(1);
+
+    // Second call skips Jikan due to cooldown
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { Page: { characters: [] } } }), { status: 200 })
+    );
+    await lookupCharacterPortraitDetailed(db, 'jikan-rl-test', 'Obscure Test Manga', ['Taro']);
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes('api.jikan.moe')).length).toBe(1);
     db.close();
   });
 });

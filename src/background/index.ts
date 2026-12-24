@@ -4,6 +4,10 @@ import { isAmbiguousTitle, normalizeName, normalizeSeriesKey } from '../shared/s
 import { TelemetryRingBuffer } from '../shared/telemetry';
 import {
   DEFAULT_SETTINGS,
+  getProviderDisplayName,
+  isOpenRouterUrl,
+  normalizeSettingsProviders,
+  resolveProviderChain,
   type ExtMessage,
   type LocalSearchResult,
   type LookupResponse,
@@ -26,7 +30,13 @@ import {
 } from './characterPortrait';
 import { addReticleToCropDataUrl, captureAndCropInSw, type SwCropOutput } from './cropper';
 import { clearSeries, getCachedPortrait, getSeries, getSeriesRoster, listSeries, openDb, upsertSeries } from './db';
-import { OpenRouterProvider, RateLimitError, verifyOpenRouterKey } from './openrouter';
+import {
+  clearModelCooldowns,
+  OpenRouterProvider,
+  RateLimitError,
+  resolveOpenRouterBase,
+  verifyOpenRouterKey,
+} from './openrouter';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 function getDb(): Promise<IDBDatabase> {
@@ -51,6 +61,7 @@ function getDb(): Promise<IDBDatabase> {
 }
 
 let cachedSettings: Settings | null = null;
+let migratedDeepSeekV41Persisted = false;
 
 function mergeEnabledHosts(stored?: string[]): string[] {
   return Array.from(new Set([...DEFAULT_SETTINGS.enabledHosts, ...(Array.isArray(stored) ? stored : [])]));
@@ -59,12 +70,12 @@ function mergeEnabledHosts(stored?: string[]): string[] {
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.settings?.newValue) {
-      const next = changes.settings.newValue as Partial<Settings>;
-      cachedSettings = {
-        ...DEFAULT_SETTINGS,
+      const next = changes.settings.newValue as Partial<Settings> & { migratedDeepSeekV41?: boolean };
+      if (next.migratedDeepSeekV41) migratedDeepSeekV41Persisted = true;
+      cachedSettings = normalizeSettingsProviders({
         ...next,
         enabledHosts: mergeEnabledHosts(next.enabledHosts),
-      };
+      });
     }
   });
 }
@@ -72,23 +83,64 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
 async function getSettings(): Promise<Settings> {
   if (cachedSettings) return cachedSettings;
   const res = await chrome.storage.local.get('settings');
-  const raw = (res.settings ?? {}) as Partial<Settings> & { indexModel?: string };
-  const loaded: Settings = {
-    ...DEFAULT_SETTINGS,
-    ...raw,
-    synopsisModel: raw.synopsisModel || DEFAULT_SETTINGS.synopsisModel,
-    visionModel: raw.visionModel || DEFAULT_SETTINGS.visionModel,
-    apiBase: raw.apiBase || DEFAULT_SETTINGS.apiBase,
-    enabledHosts: mergeEnabledHosts(raw.enabledHosts),
+  const raw = (res.settings ?? {}) as Partial<Settings> & {
+    indexModel?: string;
+    migratedPaidCheap2026?: boolean;
+    migratedDeepSeekV41?: boolean;
   };
+  const normalized = normalizeSettingsProviders({
+    ...raw,
+    enabledHosts: mergeEnabledHosts(raw.enabledHosts),
+  });
+  const needsMigrationCheck = !raw.migratedDeepSeekV41 && !migratedDeepSeekV41Persisted;
+  if (needsMigrationCheck && normalized.providers?.openrouter) {
+    const legacyModels = new Set([
+      'meta-llama/llama-3.3-70b-instruct',
+      'meta-llama/llama-4-scout',
+      'nvidia/nemotron-3.5-super-vl:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'openrouter/free',
+      'qwen/qwen4-35b-a3b',
+    ]);
+    const orSlot = normalized.providers.openrouter;
+    if (legacyModels.has(orSlot.synopsisModel)) {
+      orSlot.synopsisModel = DEFAULT_SETTINGS.synopsisModel;
+    }
+    if (legacyModels.has(orSlot.visionModel)) {
+      orSlot.visionModel = DEFAULT_SETTINGS.visionModel;
+    }
+  }
+  const loaded = normalizeSettingsProviders(normalized);
   cachedSettings = loaded;
+  if (needsMigrationCheck) {
+    migratedDeepSeekV41Persisted = true;
+    void chrome.storage.local
+      .set({ settings: { ...loaded, migratedPaidCheap2026: true, migratedDeepSeekV41: true } })
+      .catch(() => {});
+  } else if (raw.migratedDeepSeekV41) {
+    migratedDeepSeekV41Persisted = true;
+  }
   return loaded;
 }
 
 async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
-  const next = { ...(await getSettings()), ...patch };
+  const prev = await getSettings();
+  const mergedProviders = patch.providers
+    ? {
+        openrouter: { ...prev.providers!.openrouter, ...patch.providers.openrouter },
+        opencode_zen: { ...prev.providers!.opencode_zen, ...patch.providers.opencode_zen },
+        custom: { ...prev.providers!.custom, ...patch.providers.custom },
+      }
+    : prev.providers;
+  const next = normalizeSettingsProviders({
+    ...prev,
+    ...patch,
+    providers: mergedProviders,
+    enabledHosts: mergeEnabledHosts(patch.enabledHosts ?? prev.enabledHosts),
+  });
   cachedSettings = next;
-  await chrome.storage.local.set({ settings: next });
+  migratedDeepSeekV41Persisted = true;
+  await chrome.storage.local.set({ settings: { ...next, migratedPaidCheap2026: true, migratedDeepSeekV41: true } });
   return next;
 }
 
@@ -176,20 +228,21 @@ function setSessionSynopsis(seriesId: string, name: string, ch: number, bio: str
 let lastCaptureAt = 0;
 let lastTlsWarmAt = 0;
 let captureQueue: Promise<unknown> = Promise.resolve();
-let cooldownUntil = 0;
 let sessionHydrated = false;
 let sessionHydratePromise: Promise<void> | null = null;
 
 function prewarmApiTls(settings: Settings): void {
-  if (!settings.apiKey) return;
+  const chain = resolveProviderChain(settings);
+  if (chain.length === 0) return;
   const now = Date.now();
   if (now - lastTlsWarmAt < 4 * 60 * 1000) return;
   lastTlsWarmAt = now;
-  const base = (settings.apiBase || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
-  void fetch(`${base}/models?limit=1`, {
-    method: 'HEAD',
-    signal: AbortSignal.timeout(4000),
-  }).catch(() => {});
+  for (const ep of chain) {
+    void fetch(`${ep.apiBase}/models?limit=1`, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => {});
+  }
 }
 
 async function captureTabCropInSw(
@@ -317,14 +370,14 @@ async function ensureSessionState(): Promise<void> {
     sessionHydratePromise = (async () => {
       try {
         if (typeof chrome !== 'undefined' && chrome.storage?.session) {
-          const res = await chrome.storage.session.get(['cooldownUntil', 'tabReaderEntries', 'telemetryState']);
-          if (typeof res.cooldownUntil === 'number') cooldownUntil = res.cooldownUntil;
+          const res = await chrome.storage.session.get(['tabReaderEntries', 'telemetryState']);
           if (Array.isArray(res.tabReaderEntries)) {
             for (const [k, v] of res.tabReaderEntries as Array<[number, TabReaderEntry]>) {
               if (typeof k === 'number' && v) tabReaderMap.set(k, v);
             }
           }
           if (res.telemetryState) telemetry.load(res.telemetryState as Parameters<typeof telemetry.load>[0]);
+          void chrome.storage.session.remove('cooldownUntil').catch(() => {});
         }
       } catch {
         // ignore
@@ -339,7 +392,7 @@ function persistSessionState(): void {
   if (typeof chrome === 'undefined' || !chrome.storage?.session) return;
   void chrome.storage.session
     .set({
-      cooldownUntil,
+      cooldownUntil: 0,
       tabReaderEntries: Array.from(tabReaderMap.entries()),
       telemetryState: telemetry.serialize(),
     })
@@ -350,15 +403,6 @@ function enqueueCapture<T>(task: () => Promise<T>): Promise<T> {
   const next = captureQueue.then(task, task);
   captureQueue = next.catch(() => {});
   return next;
-}
-
-function formatCooldownResponse(): LookupResponse {
-  const secs = Math.max(1, Math.ceil((cooldownUntil - Date.now()) / 1000));
-  return {
-    status: 'rate_limited',
-    cooldownUntil,
-    message: `API rate limit paused — retry in ~${secs}s.`,
-  };
 }
 
 export function formatChapterContext(ch: number): string {
@@ -425,6 +469,8 @@ async function syncDynamicContentScripts(enabledHosts: string[]): Promise<void> 
 
 if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
+    clearModelCooldowns();
+    persistSessionState();
     void getSettings().then((s) => syncDynamicContentScripts(s.enabledHosts));
   });
 }
@@ -453,6 +499,7 @@ async function resolveAndStreamCharacter(opts: {
   bubbleText: string;
   roster: RosterEntry[];
   shieldEnabled: boolean;
+  ocrUnverified?: boolean;
   tStart: number;
   ocrMs: number;
   path: 'local' | 'vision' | 'cache';
@@ -507,7 +554,12 @@ async function resolveAndStreamCharacter(opts: {
     }
   }
 
-  const cachedBio = getSessionSynopsis(seriesId, canonicalName, spot.ch);
+  const initialCharId = `${seriesId}::${normalizeName(canonicalName)}`;
+  const cachedBio =
+    getSessionSynopsis(seriesId, canonicalName, spot.ch) ??
+    (normalizeName(queryName) !== normalizeName(canonicalName)
+      ? getSessionSynopsis(seriesId, queryName, spot.ch)
+      : undefined);
   const isShielded = Boolean(shieldEnabled && prewarmedPortrait);
 
   // STAGE 1: Paint card IMMEDIATELY with name + prewarmed portrait + Ch. 1–N badge!
@@ -516,7 +568,7 @@ async function resolveAndStreamCharacter(opts: {
     reqId,
     response: buildMatchResponse({
       seriesId,
-      charId: `${seriesId}::${normalizeName(canonicalName)}`,
+      charId: initialCharId,
       queryName,
       headline: canonicalName,
       bio: cachedBio ?? '',
@@ -529,10 +581,14 @@ async function resolveAndStreamCharacter(opts: {
     bioPending: !cachedBio,
   });
 
-  // STAGE 2: Fetch portrait (if not prewarmed) AND stream Chapter 1→N synopsis IN PARALLEL!
+  // STAGE 2: Fetch portrait (if not prewarmed) AND stream Chapter 1→N synopsis.
+  // If we already have a cached roster bio, run both in parallel (0ms wait).
+  // If the character will actually run a remote AniList/MAL lookup and lacks a bio, await portraitTask first so the LLM receives any bio & fuller canonical name.
+  const willRunRemoteLookup =
+    !prewarmedPortrait && eligibility.eligible && (!detail || !detail.entry.imageUrl);
   const portraitTask =
     prewarmedPortrait || !eligibility.eligible
-      ? Promise.resolve({ portrait: null, referenceBio })
+      ? Promise.resolve({ portrait: null, referenceBio, matchedName: null as string | null })
       : (async () => {
           const pStart = performance.now();
           // If roster entry already has imageUrl, download it directly first (fastest!)
@@ -544,10 +600,15 @@ async function resolveAndStreamCharacter(opts: {
                 reqId,
                 portrait: { ch: spot.ch, dataUrl: dl.dataUrl, source: detail.entry.source },
               });
-              return { portrait: dl, referenceBio, portraitMs: performance.now() - pStart };
+              return {
+                portrait: { dataUrl: dl.dataUrl, source: detail.entry.source },
+                referenceBio,
+                matchedName: detail.entry.name,
+                portraitMs: performance.now() - pStart,
+              };
             }
           }
-          // Otherwise run full AniList char search + Jikan MAL fallback
+          // Otherwise run full AniList char search + Jikan MAL fallback (fetches both portrait & bio)
           const fullDetail = await lookupCharacterPortraitDetailed(
             db,
             seriesId,
@@ -566,45 +627,186 @@ async function resolveAndStreamCharacter(opts: {
             });
           }
           return {
-            portrait: fullDetail.portrait,
+            portrait: fullDetail.portrait
+              ? { dataUrl: fullDetail.portrait.dataUrl, source: fullDetail.portrait.source }
+              : null,
             referenceBio: fullDetail.referenceBio || referenceBio,
+            matchedName: fullDetail.matchedName,
             portraitMs: performance.now() - pStart,
           };
         })();
 
+  const shouldWaitForBio = !cachedBio && !referenceBio && willRunRemoteLookup;
+  const providerChain = resolveProviderChain(settings);
+  const providerLabel = getProviderDisplayName(providerChain[0]?.apiBase ?? settings.apiBase);
   let ttftMs = 0;
+  let portraitDelivered = Boolean(prewarmedPortrait);
+  const latePortraitTasks: Promise<unknown>[] = [];
   const synopsisTask = cachedBio
     ? Promise.resolve(cachedBio)
     : (async () => {
-        if (!settings.apiKey) {
-          const msg = referenceBio
-            ? referenceBio.slice(0, 220)
-            : 'Add an OpenRouter API key in the Manga Lens popup for Chapter 1–N synopses.';
+        let effectiveBio = referenceBio;
+        let effectiveName = canonicalName;
+        let resolvedCachedBio: string | undefined;
+        if (shouldWaitForBio) {
+          const pRes = await portraitTask.catch(() => ({ portrait: null, referenceBio, matchedName: null }));
+          if (signal.aborted) return '';
+          if (pRes.portrait) portraitDelivered = true;
+          if (pRes.referenceBio) effectiveBio = pRes.referenceBio;
+          const nextName = pRes.matchedName?.trim();
+          const nameChanged = Boolean(
+            nextName && normalizeName(nextName) && normalizeName(nextName) !== normalizeName(canonicalName)
+          );
+          if (nameChanged && nextName) {
+            effectiveName = nextName;
+            resolvedCachedBio = getSessionSynopsis(seriesId, effectiveName, spot.ch);
+            const effectivePortrait = pRes.portrait
+              ? { dataUrl: pRes.portrait.dataUrl, source: pRes.portrait.source }
+              : prewarmedPortrait;
+            const effectiveOtherNames = mergedOtherNames.filter(
+              (n) => normalizeName(n) !== normalizeName(effectiveName)
+            );
+            safePost({
+              type: 'STAGE_MATCH',
+              reqId,
+              response: buildMatchResponse({
+                seriesId,
+                charId: initialCharId,
+                queryName,
+                headline: effectiveName,
+                bio: resolvedCachedBio ?? '',
+                otherNames: effectiveOtherNames,
+                spot,
+                portrait: effectivePortrait,
+                portraitBlockedReason: eligibility.reason,
+                portraitShielded: Boolean(shieldEnabled && effectivePortrait),
+              }),
+              bioPending: !resolvedCachedBio && Boolean(providerChain.length > 0 || effectiveBio),
+            });
+            if (resolvedCachedBio) {
+              setSessionSynopsis(seriesId, canonicalName, spot.ch, resolvedCachedBio);
+              if (normalizeName(queryName) !== normalizeName(canonicalName)) {
+                setSessionSynopsis(seriesId, queryName, spot.ch, resolvedCachedBio);
+              }
+              safePost({ type: 'STAGE_BIO', reqId, bio: resolvedCachedBio });
+              return resolvedCachedBio;
+            }
+          }
+        }
+        if (providerChain.length === 0) {
+          const msg = effectiveBio
+            ? effectiveBio.slice(0, 220)
+            : `Add your ${providerLabel} key in the Manga Lens popup for Chapter 1–N synopses.`;
           safePost({ type: 'STAGE_BIO', reqId, bio: msg });
           return msg;
         }
-        const provider = new OpenRouterProvider(settings.apiKey, settings.apiBase);
-        telemetry.incrementApiCall();
         let gotFirstToken = false;
-        const finalBio = await provider.streamChapterSynopsis({
-          seriesTitle,
-          characterName: canonicalName,
-          currentCh: spot.ch,
-          referenceBio,
-          bubbleText,
-          model: settings.synopsisModel,
-          signal,
-          onDelta: (delta, full) => {
-            if (!gotFirstToken) {
-              gotFirstToken = true;
-              ttftMs = performance.now() - opts.tStart;
+        let correctedNameApplied = effectiveName;
+        const allowOcrCorrection = Boolean(opts.ocrUnverified || !detail);
+        let finalBio = '';
+        let lastErr: unknown = null;
+
+        for (let i = 0; i < providerChain.length; i++) {
+          const ep = providerChain[i];
+          const provider = new OpenRouterProvider(ep.apiKey, ep.apiBase);
+          telemetry.incrementApiCall();
+          let streamedAnyOnAttempt = false;
+          try {
+            finalBio = await provider.streamChapterSynopsis({
+              seriesTitle,
+              characterName: effectiveName,
+              currentCh: spot.ch,
+              referenceBio: effectiveBio,
+              bubbleText,
+              ocrUnverified: allowOcrCorrection,
+              model: ep.synopsisModel,
+              signal,
+              onCorrectedName: (nextName) => {
+                if (signal.aborted) return;
+                const cleaned = nextName.trim();
+                if (!cleaned || normalizeName(cleaned) === normalizeName(correctedNameApplied)) return;
+                const corrDetail = matchRosterCharacterDetailed([cleaned], roster, { allowPlaceholder: true });
+                const corrElig = corrDetail ? isPortraitEligible(corrDetail) : { eligible: true };
+                if (corrDetail?.hitSpoilerAlt) return;
+                correctedNameApplied = corrDetail ? corrDetail.entry.name : cleaned;
+                const nextOthers = mergedOtherNames.filter(
+                  (n) => normalizeName(n) !== normalizeName(correctedNameApplied)
+                );
+                safePost({
+                  type: 'STAGE_MATCH',
+                  reqId,
+                  response: buildMatchResponse({
+                    seriesId,
+                    charId: initialCharId,
+                    queryName,
+                    headline: correctedNameApplied,
+                    bio: '',
+                    otherNames: nextOthers,
+                    spot,
+                    portrait: null,
+                    portraitBlockedReason: corrElig.reason,
+                  }),
+                  bioPending: true,
+                });
+                if (!portraitDelivered && corrElig.eligible) {
+                  latePortraitTasks.push(
+                    (async () => {
+                      if (corrDetail?.entry.imageUrl) {
+                        const dl = await getOrDownloadPortrait(db, seriesId, corrDetail.entry.imageUrl);
+                        if (dl && !signal.aborted && !portraitDelivered) {
+                          portraitDelivered = true;
+                          safePost({
+                            type: 'STAGE_PORTRAIT',
+                            reqId,
+                            portrait: { ch: spot.ch, dataUrl: dl.dataUrl, source: corrDetail.entry.source },
+                          });
+                          return;
+                        }
+                      }
+                      const full = await lookupCharacterPortraitDetailed(db, seriesId, seriesTitle, [correctedNameApplied]);
+                      if (full.portrait && !signal.aborted && !portraitDelivered) {
+                        portraitDelivered = true;
+                        safePost({
+                          type: 'STAGE_PORTRAIT',
+                          reqId,
+                          portrait: { ch: spot.ch, dataUrl: full.portrait.dataUrl, source: full.portrait.source },
+                        });
+                      }
+                    })().catch(() => {})
+                  );
+                }
+              },
+              onDelta: (delta, full) => {
+                streamedAnyOnAttempt = true;
+                if (!gotFirstToken) {
+                  gotFirstToken = true;
+                  ttftMs = performance.now() - opts.tStart;
+                }
+                safePost({ type: 'STAGE_BIO_DELTA', reqId, delta, fullBio: full });
+              },
+            });
+            lastErr = null;
+            if (finalBio || i === providerChain.length - 1 || signal.aborted) break;
+          } catch (err) {
+            lastErr = err;
+            if (signal.aborted || streamedAnyOnAttempt || i === providerChain.length - 1) {
+              throw err;
             }
-            safePost({ type: 'STAGE_BIO_DELTA', reqId, delta, fullBio: full });
-          },
-        });
+          }
+        }
+        if (lastErr) throw lastErr;
         if (!signal.aborted) {
-          const clean = finalBio || `Character in ${seriesTitle}.`;
+          const clean = finalBio || `Not enough verified info on ${correctedNameApplied} yet.`;
           setSessionSynopsis(seriesId, canonicalName, spot.ch, clean);
+          if (normalizeName(correctedNameApplied) !== normalizeName(canonicalName)) {
+            setSessionSynopsis(seriesId, correctedNameApplied, spot.ch, clean);
+          }
+          if (normalizeName(effectiveName) !== normalizeName(canonicalName)) {
+            setSessionSynopsis(seriesId, effectiveName, spot.ch, clean);
+          }
+          if (normalizeName(queryName) !== normalizeName(canonicalName)) {
+            setSessionSynopsis(seriesId, queryName, spot.ch, clean);
+          }
           safePost({ type: 'STAGE_BIO', reqId, bio: clean });
           return clean;
         }
@@ -612,6 +814,9 @@ async function resolveAndStreamCharacter(opts: {
       })();
 
   await Promise.all([portraitTask, synopsisTask]);
+  if (latePortraitTasks.length > 0) {
+    await Promise.allSettled(latePortraitTasks);
+  }
 
   void upsertSeries(db, seriesId, seriesTitle, { highestCh: spot.ch }).catch(() => {});
 
@@ -656,12 +861,6 @@ async function handlePortLookup(
     await ensureSessionState();
     const tStart = performance.now();
     const [db, settings] = await Promise.all([getDb(), getSettings()]);
-
-    if (cooldownUntil > Date.now()) {
-      safePost({ type: 'STAGE_ERROR', reqId: req.reqId, response: formatCooldownResponse() });
-      safePost({ type: 'STAGE_DONE', reqId: req.reqId });
-      return;
-    }
 
     const series = await getSeries(db, req.seriesId);
     const seriesTitle = req.seriesTitle || series?.title || req.seriesId;
@@ -714,7 +913,8 @@ async function handlePortLookup(
         safePost({
           type: 'STAGE_NO_NAME',
           reqId: req.reqId,
-          message: 'No bubble text detected. Search the cast or click Scan with Vision AI.',
+          message: 'No text found here. Type any character name or retry with Vision.',
+          canRetryVision: true,
         });
         safePost({ type: 'STAGE_DONE', reqId: req.reqId });
         return;
@@ -752,6 +952,11 @@ async function handlePortLookup(
     let matchedEntry: RosterEntry | null = null;
     let otherNames: string[] = [];
     let bubbleText = '';
+    let ocrFallbackName: string | null = null;
+    let ocrFallbackOtherNames: string[] = [];
+    let ocrBubbleWords: string[] = [];
+    let ocrUnverified = false;
+    let visionRan = false;
     let path: 'local' | 'vision' = 'local';
     let ocrMs = 0;
 
@@ -759,55 +964,95 @@ async function handlePortLookup(
       ocrMs = ocrOut.elapsedMs;
       const extracted = extractCursorTargetFromOcr(ocrOut.items, 192, 192, roster);
       bubbleText = extracted.bubbleText;
+      ocrFallbackName = extracted.hoveredName;
+      ocrFallbackOtherNames = extracted.otherNames;
+      ocrBubbleWords = extracted.bubbleWords;
       if (extracted.hoveredName && extracted.highConfidence) {
         hoveredName = extracted.hoveredName;
         matchedEntry = extracted.matchedRosterEntry;
         otherNames = extracted.otherNames;
+        ocrUnverified = !extracted.matchedRosterEntry;
       }
     }
 
-    // Fallback to fast OpenRouter Vision ONLY when local OCR couldn't read or user clicked Wrong?
+    // Fallback to configured Vision AI (with automatic primary -> fallback provider failover) when local OCR isn't high-confidence
+    const providerChain = resolveProviderChain(settings);
     if (!hoveredName) {
-      if (!settings.apiKey) {
-        safePost({
-          type: 'STAGE_NO_NAME',
-          reqId: req.reqId,
-          message: bubbleText
-            ? `No character name matched in "${bubbleText.slice(0, 48)}". Add an OpenRouter key for AI vision fallback.`
-            : 'No character name detected at cursor. Add an OpenRouter key for AI vision fallback.',
-        });
-        safePost({ type: 'STAGE_DONE', reqId: req.reqId });
-        return;
-      }
+      if (providerChain.length === 0) {
+        if (ocrFallbackName) {
+          hoveredName = ocrFallbackName;
+          otherNames = ocrFallbackOtherNames;
+          ocrUnverified = true;
+        } else {
+          const providerLabel = getProviderDisplayName(settings.apiBase);
+          safePost({
+            type: 'STAGE_NO_NAME',
+            reqId: req.reqId,
+            message: `Type any name, or add your ${providerLabel} key for AI lookups.`,
+            canRetryVision: false,
+            bubbleText,
+            suggestedWords: ocrBubbleWords,
+          });
+          safePost({ type: 'STAGE_DONE', reqId: req.reqId });
+          return;
+        }
+      } else {
+        if (!reticleCropDataUrl) {
+          reticleCropDataUrl = lazyReticleGetter
+            ? await lazyReticleGetter()
+            : await addReticleToCropDataUrl(cleanCropDataUrl);
+        }
+        if (controller.signal.aborted) return;
 
-      if (!reticleCropDataUrl) {
-        reticleCropDataUrl = lazyReticleGetter
-          ? await lazyReticleGetter()
-          : await addReticleToCropDataUrl(cleanCropDataUrl);
-      }
-      if (controller.signal.aborted) return;
+        visionRan = true;
+        let lastVisionErr: unknown = null;
+        for (let i = 0; i < providerChain.length; i++) {
+          const ep = providerChain[i];
+          const provider = new OpenRouterProvider(ep.apiKey, ep.apiBase);
+          telemetry.incrementApiCall();
+          try {
+            const vis = await provider.identifyCursorNameVision({
+              reticleCropDataUrl,
+              seriesTitle,
+              model: ep.visionModel,
+              signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+            ocrMs = Math.round(performance.now() - tStart);
+            hoveredName = vis.hovered_name ?? vis.other_names[0] ?? null;
+            if (hoveredName) {
+              path = 'vision';
+              otherNames = vis.other_names;
+            }
+            bubbleText = vis.bubble_text || bubbleText;
+            lastVisionErr = null;
+            break;
+          } catch (visErr) {
+            lastVisionErr = visErr;
+            if (controller.signal.aborted) throw visErr;
+          }
+        }
+        if (lastVisionErr && !ocrFallbackName) {
+          throw lastVisionErr;
+        }
 
-      path = 'vision';
-      const provider = new OpenRouterProvider(settings.apiKey, settings.apiBase);
-      telemetry.incrementApiCall();
-      const vis = await provider.identifyCursorNameVision({
-        reticleCropDataUrl,
-        seriesTitle,
-        model: settings.visionModel,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      ocrMs = Math.round(performance.now() - tStart);
-      hoveredName = vis.hovered_name ?? vis.other_names[0] ?? null;
-      otherNames = vis.other_names;
-      bubbleText = vis.bubble_text || bubbleText;
+        if (!hoveredName && ocrFallbackName) {
+          hoveredName = ocrFallbackName;
+          otherNames = ocrFallbackOtherNames;
+          ocrUnverified = true;
+          path = 'local';
+        }
+      }
     }
 
     if (!hoveredName) {
       safePost({
         type: 'STAGE_NO_NAME',
         reqId: req.reqId,
-        message: 'No character name detected at cursor. Try hovering directly over a name or search with /.',
+        message: 'Type any character name (even rough spelling) to ask AI.',
+        canRetryVision: !visionRan,
+        bubbleText,
+        suggestedWords: ocrBubbleWords,
       });
       safePost({ type: 'STAGE_DONE', reqId: req.reqId });
       return;
@@ -826,6 +1071,7 @@ async function handlePortLookup(
       bubbleText,
       roster,
       shieldEnabled,
+      ocrUnverified,
       tStart,
       ocrMs,
       path,
@@ -836,9 +1082,15 @@ async function handlePortLookup(
   } catch (err) {
     if (controller.signal.aborted) return;
     if (err instanceof RateLimitError) {
-      cooldownUntil = Date.now() + err.retryAfterMs;
-      persistSessionState();
-      safePost({ type: 'STAGE_ERROR', reqId: req.reqId, response: formatCooldownResponse() });
+      // Never lock out subsequent lookups globally — surface the exact provider error and let the user retry freely
+      safePost({
+        type: 'STAGE_ERROR',
+        reqId: req.reqId,
+        response: {
+          status: 'rate_limited',
+          message: err.message,
+        },
+      });
     } else {
       safePost({
         type: 'STAGE_ERROR',
@@ -862,10 +1114,30 @@ async function handleMessage(msg: ExtMessage, sender: chrome.runtime.MessageSend
 
     case 'SAVE_SETTINGS': {
       const prev = await getSettings();
-      const saved = await saveSettings(msg.settings);
-      if (msg.settings.synopsisModel && msg.settings.synopsisModel !== prev.synopsisModel) {
+      const patch = { ...msg.settings };
+      if (patch.apiBase !== undefined && patch.apiBase.trim()) {
+        patch.apiBase = resolveOpenRouterBase(patch.apiBase);
+      }
+      if (patch.providers?.custom?.apiBase?.trim()) {
+        patch.providers = {
+          ...patch.providers,
+          custom: {
+            ...patch.providers.custom,
+            apiBase: resolveOpenRouterBase(patch.providers.custom.apiBase),
+          },
+        };
+      }
+      const saved = await saveSettings(patch);
+      if (
+        saved.synopsisModel !== prev.synopsisModel ||
+        saved.apiBase !== prev.apiBase ||
+        saved.activeProvider !== prev.activeProvider ||
+        saved.fallbackProvider !== prev.fallbackProvider
+      ) {
         chapterSynopsisSessionCache.clear();
       }
+      clearModelCooldowns();
+      persistSessionState();
       if (msg.settings.enabledHosts) {
         await syncDynamicContentScripts(saved.enabledHosts);
       }
@@ -877,13 +1149,12 @@ async function handleMessage(msg: ExtMessage, sender: chrome.runtime.MessageSend
 
     case 'TEST_API_KEY': {
       const settings = await getSettings();
+      const apiBase = msg.apiBase !== undefined ? msg.apiBase : settings.apiBase;
       const res = await verifyOpenRouterKey(
         msg.apiKey.trim(),
-        msg.apiBase || settings.apiBase,
+        apiBase,
         msg.model || settings.synopsisModel
       );
-      cooldownUntil = 0;
-      persistSessionState();
       return res;
     }
 
@@ -963,7 +1234,7 @@ async function handleMessage(msg: ExtMessage, sender: chrome.runtime.MessageSend
         persistSessionState();
       }
 
-      // Warm up AniList 100-char roster+portraits, local PP-OCRv6 Small offscreen engine, AND OpenRouter TLS!
+      // Warm up AniList 100-char roster+portraits, local PP-OCRv6 Small offscreen engine, AND provider TLS!
       void prewarmSeriesRoster(db, detected.seriesId, effectiveTitle, isOverride);
       void getSettings().then((s) => {
         prewarmApiTls(s);
@@ -1006,7 +1277,7 @@ async function handleMessage(msg: ExtMessage, sender: chrome.runtime.MessageSend
         host,
         rosterCount: rosterRec?.roster.length ?? 0,
         highestCh: series?.highestCh ?? entry?.ch ?? 0,
-        cooldownUntil,
+        cooldownUntil: 0,
         spoilerShieldEnabled,
       } satisfies ReaderTabState;
     }

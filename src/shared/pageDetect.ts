@@ -56,8 +56,8 @@ function cleanTitle(raw: string): string {
     .replace(/\s*[-–—|:]\s*(comix(?:\.to)?|mangadex|atsu(?:\.moe)?|atsumaru|read\s+.*online).*$/i, '')
     // Handle chapter-first titles like "Chapter 12 - Jujutsu Kaisen" or "Ch. 120 - Frieren"
     .replace(/^(?:vol(?:ume)?\.?\s*\d+(?:\.\d+)?\s+)?(?:chapter|ch\.?|ep(?:isode)?\.?)\s*\d+(?:\.\d+)?\s*(?:\([^)]*\)\s*)?[-–—|:]\s*/i, '')
-    // Handle chapter-last titles like "Jujutsu Kaisen - Ch. 120" or "Jujutsu Kaisen Vol. 5 Chapter 42"
-    .replace(/(?:\s*[-–—|:]\s*)?(?:\bvol(?:ume)?\.?\s*\d+(?:\.\d+)?\s+)?\b(?:chapter|ch\.?)\s*\d+(?:\.\d+)?.*$/i, '')
+    // Handle chapter-last titles like "Jujutsu Kaisen - Ch. 120", "Vol. 5 Chapter 42", or "Solo Leveling Ep. 45"
+    .replace(/(?:\s*[-–—|:]\s*)?(?:\bvol(?:ume)?\.?\s*\d+(?:\.\d+)?\s+)?\b(?:chapter|ch\.?|ep(?:isode)?\.?)\s*\d+(?:\.\d+)?.*$/i, '')
     .replace(/^read\s+(?=\S)/i, '')
     .replace(/\s*\(\d+\)\s*$/, '')
     .replace(/\s*[-–—|:]+\s*$/, '')

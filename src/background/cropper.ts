@@ -80,8 +80,8 @@ export async function captureAndCropInSw(
       scaleX = dpr || 1;
       scaleY = dpr || 1;
     }
-    const srcW = Math.round(patchSize * scaleX);
-    const srcH = Math.round(patchSize * scaleY);
+    const srcW = Math.max(1, Math.round(patchSize * scaleX));
+    const srcH = Math.max(1, Math.round(patchSize * scaleY));
     const sx = clientX * scaleX - srcW / 2;
     const sy = clientY * scaleY - srcH / 2;
 
@@ -89,7 +89,19 @@ export async function captureAndCropInSw(
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, patchSize, patchSize);
-    ctx.drawImage(bmp, sx, sy, srcW, srcH, 0, 0, patchSize, patchSize);
+
+    // Clamp source rect explicitly so edge crops stay pixel-aligned with white padding across HiDPI/zoom levels
+    const clipX0 = Math.max(0, sx);
+    const clipY0 = Math.max(0, sy);
+    const clipX1 = Math.min(bmp.width, sx + srcW);
+    const clipY1 = Math.min(bmp.height, sy + srcH);
+    if (clipX1 > clipX0 && clipY1 > clipY0) {
+      const dx = ((clipX0 - sx) / srcW) * patchSize;
+      const dy = ((clipY0 - sy) / srcH) * patchSize;
+      const dw = ((clipX1 - clipX0) / srcW) * patchSize;
+      const dh = ((clipY1 - clipY0) / srcH) * patchSize;
+      ctx.drawImage(bmp, clipX0, clipY0, clipX1 - clipX0, clipY1 - clipY0, dx, dy, dw, dh);
+    }
 
     const imgData = ctx.getImageData(0, 0, patchSize, patchSize);
     const hasLikelyText = detectLikelyTextInRgba(imgData.data, patchSize, patchSize).hasLikelyText;

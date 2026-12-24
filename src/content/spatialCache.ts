@@ -25,7 +25,9 @@ export class SpatialLookupCache {
     imgKey: string | number,
     localX: number,
     localY: number,
-    radiusOverride = this.radiusPx
+    radiusOverride = this.radiusPx,
+    scaleX = 1,
+    scaleY = 1
   ): LookupResponse | null {
     const now = Date.now();
     let bestIdx = -1;
@@ -38,7 +40,7 @@ export class SpatialLookupCache {
         continue;
       }
       if (e.seriesId !== seriesId || e.ch !== ch || e.imgKey !== imgKey) continue;
-      const dist = Math.hypot(localX - e.localX, localY - e.localY);
+      const dist = Math.hypot((localX - e.localX) * scaleX, (localY - e.localY) * scaleY);
       if (dist <= radiusOverride && dist < bestDist) {
         bestDist = dist;
         bestIdx = i;
@@ -58,7 +60,9 @@ export class SpatialLookupCache {
     localX: number,
     localY: number,
     response: LookupResponse,
-    dedupeRadius = 12
+    dedupeRadius = 12,
+    scaleX = 1,
+    scaleY = 1
   ): void {
     if (response.status !== 'match' || !response.candidates?.length) return;
     const now = Date.now();
@@ -68,7 +72,7 @@ export class SpatialLookupCache {
         e.seriesId === seriesId &&
         e.ch === ch &&
         e.imgKey === imgKey &&
-        Math.hypot(localX - e.localX, localY - e.localY) <= dedupeRadius
+        Math.hypot((localX - e.localX) * scaleX, (localY - e.localY) * scaleY) <= dedupeRadius
       ) {
         this.entries.splice(i, 1);
       }

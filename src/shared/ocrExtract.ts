@@ -81,6 +81,31 @@ function editDistance1(a: string, b: string): boolean {
   return diffs + (a.length - i) + (b.length - j) <= 1;
 }
 
+function editDistanceAtMost(a: string, b: string, maxDist: number): boolean {
+  if (a === b) return true;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return false;
+  if (maxDist === 1) return editDistance1(a, b);
+  const dp: number[][] = Array.from({ length: la + 1 }, () => new Array<number>(lb + 1).fill(0));
+  for (let i = 0; i <= la; i++) dp[i][0] = i;
+  for (let j = 0; j <= lb; j++) dp[0][j] = j;
+  for (let i = 1; i <= la; i++) {
+    let rowMin = maxDist + 1;
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return false;
+  }
+  return dp[la][lb] <= maxDist;
+}
+
 function repairOcrDigits(tok: string): string[] {
   if (!/[015]/.test(tok)) return [tok];
   return Array.from(
@@ -90,6 +115,11 @@ function repairOcrDigits(tok: string): string[] {
       tok.replace(/0/g, 'o').replace(/1/g, 'l').replace(/5/g, 's'),
     ])
   );
+}
+
+function repairCursorWord(raw: string): string {
+  if (!/[015]/.test(raw) || !/[A-Za-z]/.test(raw)) return raw;
+  return raw.replace(/0/g, 'O').replace(/1/g, 'I').replace(/5/g, 'S');
 }
 
 interface RosterIndexItem {
@@ -139,6 +169,12 @@ function matchCandidateToRoster(rawCandidate: string, index: RosterIndexItem[]):
         score = Math.max(score, 90);
       } else if (words.length === 1 && v.length >= 2 && item.tokens.includes(v)) {
         score = Math.max(score, v.length >= 3 ? 85 : 80);
+      } else if (
+        words.length === 1 &&
+        v.length >= 5 &&
+        item.tokens.some((t, i) => i + 1 < item.tokens.length && t + item.tokens[i + 1] === v)
+      ) {
+        score = Math.max(score, 88);
       } else if (words.length >= 2) {
         const vToks = v.split(' ').filter((t) => t.length >= 2);
         if (vToks.length >= 2 && vToks.every((vt) => item.tokens.includes(vt))) {
@@ -149,6 +185,8 @@ function matchCandidateToRoster(rawCandidate: string, index: RosterIndexItem[]):
           score = Math.max(score, 72);
         } else if (item.altNorms.some((a) => a.length >= 4 && editDistance1(v, a))) {
           score = Math.max(score, 68);
+        } else if (v.length >= 6 && item.tokens.some((t) => t.length >= 6 && editDistanceAtMost(v, t, 2))) {
+          score = Math.max(score, 62);
         }
       }
     }
@@ -169,7 +207,10 @@ function matchCandidateToRoster(rawCandidate: string, index: RosterIndexItem[]):
 interface PositionedToken {
   raw: string;
   clean: string;
+  box: OcrBox;
   dist: number;
+  verticalDist: number;
+  centerDist: number;
   cx: number;
   cy: number;
   boxIdx: number;
@@ -186,43 +227,65 @@ export function stripNonLatinNoise(raw: string): string {
     .trim();
 }
 
-function tokenizeLineWithPositions(item: OcrTextItem, boxIdx: number, cursorX: number, cursorY: number): PositionedToken[] {
-  const cleanedLine = stripNonLatinNoise(item.text);
-  const rawParts = cleanedLine.split(/\s+/).filter(Boolean);
-  if (rawParts.length === 0) return [];
-  const totalChars = Math.max(1, cleanedLine.length);
-  const out: PositionedToken[] = [];
-  let charPos = 0;
+function charVisualWidth(ch: string): number {
+  if (/[\s.,'’`!|:;iIl1]/.test(ch)) return 0.5;
+  if (/[MWmw@%]/.test(ch)) return 1.3;
+  return 1.0;
+}
 
-  for (let i = 0; i < rawParts.length; i++) {
-    const raw = rawParts[i];
-    const foundAt = cleanedLine.indexOf(raw, charPos);
-    const startChar = foundAt >= 0 ? foundAt : charPos;
-    const endChar = startChar + raw.length;
-    charPos = endChar;
+function tokenizeLineWithPositions(item: OcrTextItem, boxIdx: number, cursorX: number, cursorY: number): PositionedToken[] {
+  const rawLine = item.text;
+  if (!rawLine.trim()) return [];
+
+  // Prefix-sum visual character widths over the raw OCR string so leading punctuation/noise doesn't shift token X spans
+  const cumW = new Array<number>(rawLine.length + 1);
+  cumW[0] = 0;
+  for (let i = 0; i < rawLine.length; i++) {
+    cumW[i + 1] = cumW[i] + charVisualWidth(rawLine[i]);
+  }
+  const totalW = Math.max(0.5, cumW[rawLine.length]);
+
+  const out: PositionedToken[] = [];
+  const tokenRe = /[A-Za-z0-9\u00C0-\u024F'’`-]+/g;
+  let match: RegExpExecArray | null;
+  let tokIdx = 0;
+
+  while ((match = tokenRe.exec(rawLine)) !== null) {
+    const raw = match[0];
+    const startIdx = match.index;
+    const endIdx = startIdx + raw.length;
 
     // Preserve trailing hyphen and 1-char wrap tails (e.g. "YOM-" + "O") for mergeHyphenatedTokens
+    const leadingTrim = raw.match(/^[^A-Za-z0-9\u00C0-\u024F]+/)?.[0].length ?? 0;
+    const trailingTrim = raw.match(/[^A-Za-z0-9\u00C0-\u024F'’-]+$/)?.[0].length ?? 0;
     const clean = raw
-      .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9'’-]+$/g, '')
+      .slice(leadingTrim, raw.length - trailingTrim)
       .replace(/['’`]s$/i, '');
     if (clean.length < 1 || !/[A-Za-z]/.test(clean)) continue;
 
-    const x0 = item.box.x + (startChar / totalChars) * item.box.width;
-    const x1 = item.box.x + (endChar / totalChars) * item.box.width;
+    const spanStart = startIdx + leadingTrim;
+    const spanEnd = Math.max(spanStart + 1, endIdx - trailingTrim);
+    const x0 = item.box.x + (cumW[spanStart] / totalW) * item.box.width;
+    const x1 = item.box.x + (cumW[spanEnd] / totalW) * item.box.width;
     const tokBox: OcrBox = {
       x: x0,
       y: item.box.y,
       width: Math.max(4, x1 - x0),
       height: item.box.height,
     };
+    const cx = (x0 + x1) / 2;
+    const cy = item.box.y + item.box.height / 2;
     out.push({
       raw,
       clean,
+      box: tokBox,
       dist: pointToBoxDistance(cursorX, cursorY, tokBox),
-      cx: (x0 + x1) / 2,
-      cy: item.box.y + item.box.height / 2,
+      verticalDist: Math.abs(cursorY - cy),
+      centerDist: Math.hypot(cursorX - cx, cursorY - cy),
+      cx,
+      cy,
       boxIdx,
-      tokIdx: i,
+      tokIdx: tokIdx++,
     });
   }
   return out;
@@ -242,11 +305,14 @@ function mergeHyphenatedTokens(tokens: PositionedToken[]): PositionedToken[] {
       /[A-Za-z]-$/.test(cur.clean) &&
       /^[A-Za-z]+$/.test(next.clean)
     ) {
+      const closer =
+        next.dist < cur.dist || (next.dist === cur.dist && next.centerDist < cur.centerDist) ? next : cur;
       merged.push({
-        ...cur,
+        ...closer,
         raw: `${cur.raw}${next.raw}`,
         clean: `${cur.clean.slice(0, -1)}${next.clean}`,
-        dist: Math.min(cur.dist, next.dist),
+        boxIdx: cur.boxIdx,
+        tokIdx: cur.tokIdx,
       });
       i++; // skip consumed continuation token
     } else {
@@ -263,12 +329,36 @@ export interface ExtractedOcrTarget {
   matchedRosterEntry: RosterEntry | null;
   /** Other roster character names mentioned in the same speech bubble. */
   otherNames: string[];
+  /** Unique non-stopword words read near the cursor (for 1-click fallback chips). */
+  bubbleWords: string[];
   /** Joined text of the hovered speech bubble for context. */
   bubbleText: string;
   /** Average confidence of lines in the hovered bubble. */
   confidence: number;
   /** True if we matched a known roster character (high confidence, skip cloud vision). */
   highConfidence: boolean;
+}
+
+function formatReadableName(raw: string): string {
+  return raw === raw.toUpperCase()
+    ? raw.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase())
+    : raw;
+}
+
+function isCandidateNameToken(raw: string, allowShort = false): { stripped: string; norm: string } | null {
+  const repaired = repairCursorWord(raw);
+  const stripped = stripHonorifics(repaired);
+  const norm = normalizeName(stripped);
+  const minLen = allowShort ? 2 : 3;
+  if (
+    norm.length < minLen ||
+    !/^[a-z][a-z'-]+$/.test(norm) ||
+    ENGLISH_STOPWORDS.has(norm) ||
+    isAmbiguousTitle(norm)
+  ) {
+    return null;
+  }
+  return { stripped, norm };
 }
 
 export function extractCursorTargetFromOcr(
@@ -279,7 +369,7 @@ export function extractCursorTargetFromOcr(
 ): ExtractedOcrTarget {
   const valid = items.filter((it) => it.text.trim().length > 0 && it.confidence >= 0.35);
   if (valid.length === 0) {
-    return { hoveredName: null, matchedRosterEntry: null, otherNames: [], bubbleText: '', confidence: 0, highConfidence: false };
+    return { hoveredName: null, matchedRosterEntry: null, otherNames: [], bubbleWords: [], bubbleText: '', confidence: 0, highConfidence: false };
   }
 
   // Distance of each OCR line to cursor
@@ -293,7 +383,7 @@ export function extractCursorTargetFromOcr(
   const nearestDist = withDist[0].dist;
   if (nearestDist > 125) {
     // Cursor is nowhere near any detected text
-    return { hoveredName: null, matchedRosterEntry: null, otherNames: [], bubbleText: '', confidence: 0, highConfidence: false };
+    return { hoveredName: null, matchedRosterEntry: null, otherNames: [], bubbleWords: [], bubbleText: '', confidence: 0, highConfidence: false };
   }
 
   // Cluster lines belonging to the same speech bubble (within 115px of cursor)
@@ -320,12 +410,26 @@ export function extractCursorTargetFromOcr(
     rawTokens.push(...tokenizeLineWithPositions(bubbleLines[i].item, i, cursorX, cursorY));
   }
   const allTokens = mergeHyphenatedTokens(rawTokens);
+  const sortedByCursor = [...allTokens].sort(
+    (a, b) => a.dist - b.dist || a.verticalDist - b.verticalDist || a.centerDist - b.centerDist
+  );
+  const bubbleWords: string[] = [];
+  const seenBubbleWords = new Set<string>();
+  for (const tok of sortedByCursor) {
+    const cand = isCandidateNameToken(tok.clean, tok.dist <= 14);
+    if (!cand || seenBubbleWords.has(cand.norm)) continue;
+    seenBubbleWords.add(cand.norm);
+    bubbleWords.push(formatReadableName(cand.stripped));
+    if (bubbleWords.length >= 6) break;
+  }
 
   const rosterIndex = buildRosterIndex(roster);
   interface MatchedHit {
     printed: string;
     entry: RosterEntry;
     dist: number;
+    verticalDist: number;
+    centerDist: number;
     score: number;
   }
   const rosterHits: MatchedHit[] = [];
@@ -335,92 +439,134 @@ export function extractCursorTargetFromOcr(
     for (let i = 0; i < allTokens.length - 1; i++) {
       const t1 = allTokens[i];
       const t2 = allTokens[i + 1];
-      const pairDist = Math.min(t1.dist, t2.dist);
+      const sameLine = t1.boxIdx === t2.boxIdx;
+      const adjacentLine =
+        t2.boxIdx === t1.boxIdx + 1 &&
+        Math.abs(t2.cy - t1.cy) <= Math.max(t1.box.height, t2.box.height) * 2.4;
+      if (!sameLine && !adjacentLine) continue;
+
       const bigram = `${t1.clean} ${t2.clean}`;
       const hit = matchCandidateToRoster(bigram, rosterIndex);
       if (hit && hit.score >= 88) {
-        rosterHits.push({ printed: bigram, entry: hit.entry, dist: pairDist, score: hit.score + 12 });
+        const closer =
+          t1.dist < t2.dist ||
+          (t1.dist === t2.dist &&
+            (t1.verticalDist < t2.verticalDist ||
+              (t1.verticalDist === t2.verticalDist && t1.centerDist <= t2.centerDist)))
+            ? t1
+            : t2;
+        let pairDist = closer.dist;
+        if (sameLine) {
+          const minX = Math.min(t1.box.x, t2.box.x);
+          const maxX = Math.max(t1.box.x + t1.box.width, t2.box.x + t2.box.width);
+          const minY = Math.min(t1.box.y, t2.box.y);
+          const maxY = Math.max(t1.box.y + t1.box.height, t2.box.y + t2.box.height);
+          pairDist = pointToBoxDistance(cursorX, cursorY, {
+            x: minX,
+            y: minY,
+            width: maxX - minX,
+            height: maxY - minY,
+          });
+        }
+        rosterHits.push({
+          printed: bigram,
+          entry: hit.entry,
+          dist: pairDist,
+          verticalDist: closer.verticalDist,
+          centerDist: closer.centerDist,
+          score: hit.score + 12,
+        });
       }
     }
     // Test 1-grams
     for (const tok of allTokens) {
       const hit = matchCandidateToRoster(tok.clean, rosterIndex);
       if (hit) {
-        rosterHits.push({ printed: tok.clean, entry: hit.entry, dist: tok.dist, score: hit.score });
+        rosterHits.push({
+          printed: tok.clean,
+          entry: hit.entry,
+          dist: tok.dist,
+          verticalDist: tok.verticalDist,
+          centerDist: tok.centerDist,
+          score: hit.score,
+        });
       }
     }
   }
 
+  let fallbackOtherNames: string[] = [];
   if (rosterHits.length > 0) {
-    // Pick the roster match closest to the cursor; if two hits are within 20px of cursor, prefer higher score (2-gram > 1-gram)
-    rosterHits.sort((a, b) => {
-      if (Math.abs(a.dist - b.dist) <= 22) {
-        return b.score - a.score;
-      }
-      return a.dist - b.dist;
-    });
+    // Strictly transitive cursor-first ordering: box edge distance -> line vertical distance -> token center distance -> match score
+    rosterHits.sort(
+      (a, b) =>
+        a.dist - b.dist ||
+        a.verticalDist - b.verticalDist ||
+        a.centerDist - b.centerDist ||
+        b.score - a.score
+    );
     const primary = rosterHits[0];
-    const seenCanon = new Set<string>([normalizeName(primary.entry.name)]);
-    const otherNames: string[] = [];
-    for (const h of rosterHits.slice(1)) {
-      const cn = normalizeName(h.entry.name);
-      if (!seenCanon.has(cn)) {
-        seenCanon.add(cn);
-        otherNames.push(h.entry.name);
-      }
-    }
-    return {
-      hoveredName: primary.printed,
-      matchedRosterEntry: primary.entry,
-      otherNames,
-      bubbleText,
-      confidence: avgConfidence,
-      highConfidence: true,
-    };
-  }
 
-  // No roster match: check if the token directly under the cursor looks like a non-stopword name
-  const sortedByCursor = [...allTokens].sort((a, b) => a.dist - b.dist);
-  for (const tok of sortedByCursor) {
-    if (tok.dist > 36) break;
-    const stripped = stripHonorifics(tok.clean);
-    const norm = normalizeName(stripped);
-    if (
-      norm.length >= 3 &&
-      /^[a-z][a-z'-]+$/.test(norm) &&
-      !ENGLISH_STOPWORDS.has(norm) &&
-      !isAmbiguousTitle(norm)
-    ) {
-      // Check if an adjacent token is also a non-stopword name token (e.g. "FIRST LAST")
-      const idxInAll = allTokens.indexOf(tok);
-      const next = allTokens[idxInAll + 1];
-      let candidate = stripped;
-      if (next && next.dist <= 55 && Math.abs(next.cy - tok.cy) <= 28) {
-        const nextNorm = normalizeName(stripHonorifics(next.clean));
-        if (
-          nextNorm.length >= 3 &&
-          /^[a-z][a-z'-]+$/.test(nextNorm) &&
-          !ENGLISH_STOPWORDS.has(nextNorm) &&
-          !isAmbiguousTitle(nextNorm)
-        ) {
-          candidate = `${stripped} ${stripHonorifics(next.clean)}`;
+    // Don't let a distant roster name hijack the lookup when the cursor sits directly on another non-stopword name token
+    const directNonRoster =
+      primary.dist >= 32
+        ? allTokens.find((tok) => tok.dist <= 10 && isCandidateNameToken(tok.clean, false) !== null)
+        : undefined;
+
+    if (!directNonRoster) {
+      const seenCanon = new Set<string>([normalizeName(primary.entry.name)]);
+      const otherNames: string[] = [];
+      for (const h of rosterHits.slice(1)) {
+        const cn = normalizeName(h.entry.name);
+        if (!seenCanon.has(cn)) {
+          seenCanon.add(cn);
+          otherNames.push(h.entry.name);
         }
       }
-      // Title-case ALL-CAPS manga lettering cleanly (e.g. "YOMO" -> "Yomo")
-      const formatted =
-        candidate === candidate.toUpperCase()
-          ? candidate
-              .toLowerCase()
-              .replace(/\b[a-z]/g, (c) => c.toUpperCase())
-          : candidate;
+      return {
+        hoveredName: primary.printed,
+        matchedRosterEntry: primary.entry,
+        otherNames,
+        bubbleWords,
+        bubbleText,
+        confidence: avgConfidence,
+        highConfidence: true,
+      };
+    }
+
+    const seenFallback = new Set<string>();
+    for (const h of rosterHits) {
+      const cn = normalizeName(h.entry.name);
+      if (!seenFallback.has(cn)) {
+        seenFallback.add(cn);
+        fallbackOtherNames.push(h.entry.name);
+      }
+    }
+  }
+
+  // No roster match under cursor: check if the token directly under the cursor looks like a non-stopword name (including digit-botched OCR)
+  for (const tok of sortedByCursor) {
+    if (tok.dist > 48) break;
+    const cand = isCandidateNameToken(tok.clean, tok.dist <= 14);
+    if (cand) {
+      const idxInAll = allTokens.indexOf(tok);
+      const next = allTokens[idxInAll + 1];
+      let candidate = cand.stripped;
+      if (next && next.dist <= 60 && Math.abs(next.cy - tok.cy) <= 28) {
+        const nextCand = isCandidateNameToken(next.clean, false);
+        if (nextCand) {
+          candidate = `${cand.stripped} ${nextCand.stripped}`;
+        }
+      }
+      const formatted = formatReadableName(candidate);
       return {
         hoveredName: formatted,
         matchedRosterEntry: null,
-        otherNames: [],
+        otherNames: fallbackOtherNames,
+        bubbleWords,
         bubbleText,
         confidence: avgConfidence,
-        // Not in roster: only high confidence if OCR confidence is strong AND cursor is directly on the word
-        highConfidence: avgConfidence >= 0.78 && tok.dist <= 18,
+        // Not in roster: if a real series roster is loaded, let Vision verify instead of guessing on random nouns
+        highConfidence: roster.length < 15 && avgConfidence >= 0.78 && tok.dist <= 18,
       };
     }
   }
@@ -428,7 +574,8 @@ export function extractCursorTargetFromOcr(
   return {
     hoveredName: null,
     matchedRosterEntry: null,
-    otherNames: [],
+    otherNames: fallbackOtherNames,
+    bubbleWords,
     bubbleText,
     confidence: avgConfidence,
     highConfidence: false,

@@ -1,4 +1,18 @@
-import type { ExtMessage, HotkeyOption, ReaderTabState, SeriesRecord, Settings, TelemetrySummary } from '../shared/types';
+import {
+  DEFAULT_PROVIDER_PROFILES,
+  normalizeSettingsProviders,
+  PROVIDER_PRESETS,
+  resolveProviderChain,
+  validateApiBase,
+  type ExtMessage,
+  type HotkeyOption,
+  type ProviderPreset,
+  type ProviderProfile,
+  type ReaderTabState,
+  type SeriesRecord,
+  type Settings,
+  type TelemetrySummary,
+} from '../shared/types';
 
 async function sendMsg<T = unknown>(msg: ExtMessage): Promise<T> {
   const res = (await chrome.runtime.sendMessage(msg)) as T & { error?: string };
@@ -20,8 +34,16 @@ const enableHostBtn = document.getElementById('enable-host-btn') as HTMLButtonEl
 const shieldRow = document.getElementById('shield-row') as HTMLLabelElement;
 const spoilerShieldChk = document.getElementById('spoiler-shield-chk') as HTMLInputElement;
 
+const providerTabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.provider-tab'));
+const primaryProviderSelect = document.getElementById('primary-provider') as HTMLSelectElement;
+const fallbackProviderSelect = document.getElementById('fallback-provider') as HTMLSelectElement;
+const getKeyLink = document.getElementById('get-key-link') as HTMLAnchorElement;
+const apiBaseField = document.getElementById('api-base-field') as HTMLLabelElement;
+const apiBaseInput = document.getElementById('api-base') as HTMLInputElement;
+const apiKeyLabel = document.getElementById('api-key-label') as HTMLSpanElement;
 const apiKeyInput = document.getElementById('api-key') as HTMLInputElement;
 const toggleKeyBtn = document.getElementById('toggle-key') as HTMLButtonElement;
+const synopsisModelLabel = document.getElementById('synopsis-model-label') as HTMLSpanElement;
 const synopsisModelInput = document.getElementById('synopsis-model') as HTMLInputElement;
 const visionModelInput = document.getElementById('vision-model') as HTMLInputElement;
 const hotkeySelect = document.getElementById('hotkey') as HTMLSelectElement;
@@ -33,6 +55,97 @@ const settingsStatus = document.getElementById('settings-status') as HTMLSpanEle
 const libraryList = document.getElementById('library-list') as HTMLUListElement;
 
 let currentTabState: ReaderTabState | null = null;
+let editingProvider: ProviderPreset = 'openrouter';
+let draftProviders: Record<ProviderPreset, ProviderProfile> = {
+  openrouter: { ...DEFAULT_PROVIDER_PROFILES.openrouter },
+  opencode_zen: { ...DEFAULT_PROVIDER_PROFILES.opencode_zen },
+  custom: { ...DEFAULT_PROVIDER_PROFILES.custom },
+};
+
+function setSettingsStatus(text: string, tone: 'neutral' | 'ok' | 'error' = 'neutral'): void {
+  settingsStatus.textContent = text;
+  settingsStatus.classList.toggle('status-ok', tone === 'ok');
+  settingsStatus.classList.toggle('status-error', tone === 'error');
+}
+
+function captureCurrentTabDraft(): void {
+  const slot = draftProviders[editingProvider];
+  slot.apiKey = apiKeyInput.value.trim();
+  slot.synopsisModel = synopsisModelInput.value.trim();
+  slot.visionModel = visionModelInput.value.trim();
+  if (editingProvider === 'custom') {
+    slot.apiBase = apiBaseInput.value.trim();
+  }
+}
+
+function updateTabIndicators(): void {
+  for (const btn of providerTabBtns) {
+    const p = btn.dataset.provider as ProviderPreset;
+    const isAct = p === editingProvider;
+    const hasKey = Boolean(draftProviders[p]?.apiKey?.trim());
+    btn.classList.toggle('active', isAct);
+    btn.classList.toggle('has-key', hasKey);
+    btn.setAttribute('aria-selected', String(isAct));
+    btn.title = hasKey ? `${PROVIDER_PRESETS[p].label} (key saved)` : `${PROVIDER_PRESETS[p].label} (no key)`;
+  }
+}
+
+function applyProviderUi(preset: ProviderPreset): void {
+  editingProvider = preset;
+  const meta = PROVIDER_PRESETS[preset];
+  const slot = draftProviders[preset];
+
+  apiKeyLabel.textContent = meta.keyLabel;
+  apiKeyInput.placeholder = meta.keyPlaceholder;
+  apiKeyInput.value = slot.apiKey;
+  synopsisModelLabel.textContent = meta.synopsisLabel;
+  synopsisModelInput.placeholder = meta.modelPlaceholder;
+  synopsisModelInput.value = slot.synopsisModel || DEFAULT_PROVIDER_PROFILES[preset].synopsisModel;
+  visionModelInput.placeholder = meta.modelPlaceholder;
+  visionModelInput.value = slot.visionModel || slot.synopsisModel || DEFAULT_PROVIDER_PROFILES[preset].visionModel;
+
+  if (meta.keyUrl) {
+    getKeyLink.href = meta.keyUrl;
+    getKeyLink.classList.remove('hidden');
+  } else {
+    getKeyLink.classList.add('hidden');
+  }
+
+  const isCustom = preset === 'custom';
+  apiBaseField.classList.toggle('hidden', !isCustom);
+  if (isCustom) {
+    apiBaseInput.value = slot.apiBase ?? '';
+  }
+
+  if (preset === 'openrouter') {
+    synopsisModelInput.setAttribute('list', 'synopsis-presets');
+    visionModelInput.setAttribute('list', 'vision-presets');
+  } else if (preset === 'opencode_zen') {
+    synopsisModelInput.setAttribute('list', 'opencode-synopsis-presets');
+    visionModelInput.setAttribute('list', 'opencode-vision-presets');
+  } else {
+    synopsisModelInput.removeAttribute('list');
+    visionModelInput.removeAttribute('list');
+  }
+  updateTabIndicators();
+}
+
+function resolveTabEndpoint(
+  preset: ProviderPreset
+): { ok: true; preset: ProviderPreset; apiBase: string } | { ok: false; error: string } {
+  if (preset === 'openrouter') {
+    return { ok: true, preset, apiBase: PROVIDER_PRESETS.openrouter.apiBase };
+  }
+  if (preset === 'opencode_zen') {
+    return { ok: true, preset, apiBase: PROVIDER_PRESETS.opencode_zen.apiBase };
+  }
+  const checked = validateApiBase(draftProviders.custom.apiBase, { allowEmpty: false });
+  if (!checked.ok) {
+    return { ok: false, error: checked.error };
+  }
+  draftProviders.custom.apiBase = checked.url;
+  return { ok: true, preset: 'custom', apiBase: checked.url };
+}
 
 async function notifyActiveTab(payload: Record<string, unknown>): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -43,7 +156,8 @@ async function notifyActiveTab(payload: Record<string, unknown>): Promise<void> 
 
 function renderTabState(state: ReaderTabState, settings: Settings): void {
   currentTabState = state;
-  const hasKey = Boolean(settings.apiKey);
+  const chain = resolveProviderChain(settings);
+  const hasKey = chain.length > 0;
   const inCooldown = state.cooldownUntil > Date.now();
 
   statusPill.className = 'pill';
@@ -55,7 +169,7 @@ function renderTabState(state: ReaderTabState, settings: Settings): void {
     statusPill.textContent = `Paused (${secs}s)`;
     statusPill.classList.add('warn');
   } else {
-    statusPill.textContent = 'Ready';
+    statusPill.textContent = chain.length > 1 ? 'Ready · Dual' : 'Ready';
     statusPill.classList.add('active');
   }
 
@@ -128,17 +242,24 @@ function renderTelemetry(t: TelemetrySummary): void {
       : `${t.todayCalls} API calls today`;
 }
 
-async function refreshAll(): Promise<void> {
+async function refreshAll(preserveEditingTab = false): Promise<void> {
   try {
-    const [settings, tabState, telemetry, localOcr] = await Promise.all([
+    const [rawSettings, tabState, telemetry, localOcr] = await Promise.all([
       sendMsg<Settings>({ type: 'GET_SETTINGS' }),
       sendMsg<ReaderTabState>({ type: 'GET_TAB_STATE' }),
       sendMsg<TelemetrySummary>({ type: 'GET_TELEMETRY' }).catch(() => null),
       sendMsg<{ status: string; initMs?: number; error?: string }>({ type: 'GET_LOCAL_OCR_STATUS' }).catch(() => null),
     ]);
-    apiKeyInput.value = settings.apiKey;
-    synopsisModelInput.value = settings.synopsisModel;
-    visionModelInput.value = settings.visionModel;
+    const settings = normalizeSettingsProviders(rawSettings);
+    draftProviders = {
+      openrouter: { ...settings.providers!.openrouter },
+      opencode_zen: { ...settings.providers!.opencode_zen },
+      custom: { ...settings.providers!.custom },
+    };
+    primaryProviderSelect.value = settings.activeProvider!;
+    fallbackProviderSelect.value = settings.fallbackProvider ?? 'none';
+    const nextTab = preserveEditingTab ? editingProvider : settings.activeProvider!;
+    applyProviderUi(nextTab);
     hotkeySelect.value = settings.hotkey;
     localOcrChk.checked = settings.enableLocalOcr !== false;
 
@@ -164,7 +285,7 @@ async function refreshAll(): Promise<void> {
   } catch (err) {
     statusPill.className = 'pill warn';
     statusPill.textContent = 'Error';
-    settingsStatus.textContent = err instanceof Error ? err.message : 'Background unavailable.';
+    setSettingsStatus(err instanceof Error ? err.message : 'Background unavailable.', 'error');
   }
 }
 
@@ -192,20 +313,42 @@ overrideForm.addEventListener('submit', async (e) => {
   }
   await notifyActiveTab({ type: 'FORCE_OVERRIDE', seriesId: resolvedSeriesId, seriesTitle: title, ch });
   overrideForm.classList.add('hidden');
-  await refreshAll();
+  await refreshAll(true);
 });
 
 enableHostBtn.addEventListener('click', async () => {
   if (!currentTabState?.host) return;
   await sendMsg({ type: 'ENABLE_HOST', host: currentTabState.host });
   await notifyActiveTab({ type: 'HOST_ENABLED' });
-  await refreshAll();
+  await refreshAll(true);
+});
+
+for (const btn of providerTabBtns) {
+  btn.addEventListener('click', () => {
+    captureCurrentTabDraft();
+    applyProviderUi(btn.dataset.provider as ProviderPreset);
+    setSettingsStatus('');
+  });
+}
+
+primaryProviderSelect.addEventListener('change', () => {
+  const nextPrimary = primaryProviderSelect.value as ProviderPreset;
+  if (fallbackProviderSelect.value === nextPrimary) {
+    fallbackProviderSelect.value = 'none';
+  }
+});
+
+fallbackProviderSelect.addEventListener('change', () => {
+  if (fallbackProviderSelect.value === primaryProviderSelect.value) {
+    fallbackProviderSelect.value = 'none';
+  }
 });
 
 toggleKeyBtn.addEventListener('click', () => {
   const isPwd = apiKeyInput.type === 'password';
   apiKeyInput.type = isPwd ? 'text' : 'password';
   toggleKeyBtn.textContent = isPwd ? 'Hide' : 'Show';
+  toggleKeyBtn.setAttribute('aria-pressed', String(isPwd));
 });
 
 spoilerShieldChk.addEventListener('change', async () => {
@@ -217,47 +360,123 @@ spoilerShieldChk.addEventListener('change', async () => {
   });
 });
 
-async function persistFormSettings(): Promise<Settings> {
+async function persistFormSettings(autoLinkFallback = false): Promise<Settings | null> {
+  captureCurrentTabDraft();
+
+  // Validate Custom URL only if Custom has a key or is selected for routing
+  const customActive =
+    editingProvider === 'custom' ||
+    primaryProviderSelect.value === 'custom' ||
+    fallbackProviderSelect.value === 'custom' ||
+    Boolean(draftProviders.custom.apiKey);
+  if (customActive && (draftProviders.custom.apiKey || editingProvider === 'custom')) {
+    const customCheck = validateApiBase(draftProviders.custom.apiBase, { allowEmpty: false });
+    if (!customCheck.ok) {
+      setSettingsStatus(customCheck.error, 'error');
+      if (editingProvider === 'custom') apiBaseInput.focus();
+      return null;
+    }
+    draftProviders.custom.apiBase = customCheck.url;
+  }
+
+  for (const preset of ['openrouter', 'opencode_zen', 'custom'] as const) {
+    const slot = draftProviders[preset];
+    if (!slot.synopsisModel && preset !== 'custom') {
+      slot.synopsisModel = DEFAULT_PROVIDER_PROFILES[preset].synopsisModel;
+    }
+    if (!slot.visionModel) {
+      slot.visionModel = slot.synopsisModel || DEFAULT_PROVIDER_PROFILES[preset].visionModel;
+    }
+  }
+
+  if (editingProvider === 'custom' && draftProviders.custom.apiKey && !draftProviders.custom.synopsisModel) {
+    setSettingsStatus('Enter a model ID for your custom provider.', 'error');
+    synopsisModelInput.focus();
+    return null;
+  }
+
+  let primary = primaryProviderSelect.value as ProviderPreset;
+  let fallback = fallbackProviderSelect.value as ProviderPreset | 'none';
+  // If user configured a key on the currently-edited tab while primary has no key, make this tab primary
+  if (draftProviders[editingProvider].apiKey && !draftProviders[primary].apiKey) {
+    primary = editingProvider;
+    primaryProviderSelect.value = primary;
+  }
+  // If user just configured a second provider and Auto-Fallback was None, wire both automatically
+  if (autoLinkFallback && fallback === 'none') {
+    const otherConfigured = (['openrouter', 'opencode_zen', 'custom'] as const).find(
+      (p) => p !== primary && Boolean(draftProviders[p].apiKey)
+    );
+    if (otherConfigured) {
+      fallback = otherConfigured;
+      fallbackProviderSelect.value = fallback;
+    }
+  }
+  if (fallback === primary) fallback = 'none';
+
   const saved = await sendMsg<Settings>({
     type: 'SAVE_SETTINGS',
     settings: {
-      apiKey: apiKeyInput.value.trim(),
+      activeProvider: primary,
+      fallbackProvider: fallback,
+      providers: draftProviders,
       hotkey: hotkeySelect.value as HotkeyOption,
-      synopsisModel: synopsisModelInput.value.trim() || 'meta-llama/llama-3.3-70b-instruct',
-      visionModel: visionModelInput.value.trim() || 'meta-llama/llama-4-scout',
       enableLocalOcr: localOcrChk.checked,
     },
   });
   await notifyActiveTab({ type: 'SETTINGS_UPDATED', settings: saved });
+  updateTabIndicators();
   return saved;
 }
 
 saveSettingsBtn.addEventListener('click', async () => {
-  const saved = await persistFormSettings();
-  settingsStatus.textContent = 'Saved.';
-  if (currentTabState) renderTabState(currentTabState, saved);
+  try {
+    const saved = await persistFormSettings(true);
+    if (!saved) return;
+    const chain = resolveProviderChain(saved);
+    setSettingsStatus(chain.length > 1 ? 'Saved (Dual-provider active).' : 'Saved.', 'ok');
+    if (currentTabState) renderTabState(currentTabState, saved);
+  } catch (err) {
+    setSettingsStatus(err instanceof Error ? err.message : 'Failed to save settings.', 'error');
+  }
 });
 
 testKeyBtn.addEventListener('click', async () => {
-  const key = apiKeyInput.value.trim();
-  if (!key) {
-    settingsStatus.textContent = 'Enter an OpenRouter key first.';
+  captureCurrentTabDraft();
+  const endpoint = resolveTabEndpoint(editingProvider);
+  if (!endpoint.ok) {
+    setSettingsStatus(endpoint.error, 'error');
+    if (editingProvider === 'custom') apiBaseInput.focus();
+    return;
+  }
+  const providerName = PROVIDER_PRESETS[editingProvider].label;
+  const slot = draftProviders[editingProvider];
+  if (!slot.apiKey) {
+    setSettingsStatus(`Enter your ${providerName} API key first.`, 'error');
+    apiKeyInput.focus();
+    return;
+  }
+  const model = slot.synopsisModel || DEFAULT_PROVIDER_PROFILES[editingProvider].synopsisModel;
+  if (!model) {
+    setSettingsStatus('Enter a model ID for this provider.', 'error');
+    synopsisModelInput.focus();
     return;
   }
   testKeyBtn.disabled = true;
-  settingsStatus.textContent = 'Verifying…';
+  setSettingsStatus(`Verifying ${providerName}…`);
   try {
-    const model = synopsisModelInput.value.trim() || 'meta-llama/llama-3.3-70b-instruct';
     const res = await sendMsg<{ ok: boolean; latencyMs: number }>({
       type: 'TEST_API_KEY',
-      apiKey: key,
+      apiKey: slot.apiKey,
+      apiBase: endpoint.apiBase,
       model,
     });
-    await persistFormSettings();
-    await refreshAll();
-    settingsStatus.textContent = `Verified (${res.latencyMs}ms)`;
+    const saved = await persistFormSettings(true);
+    if (!saved) return;
+    await refreshAll(true);
+    setSettingsStatus(`${providerName} verified (${res.latencyMs}ms)`, 'ok');
   } catch (err) {
-    settingsStatus.textContent = err instanceof Error ? err.message : 'Verification failed.';
+    setSettingsStatus(err instanceof Error ? err.message : 'Verification failed.', 'error');
   } finally {
     testKeyBtn.disabled = false;
   }

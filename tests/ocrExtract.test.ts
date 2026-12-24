@@ -76,6 +76,21 @@ describe('extractCursorTargetFromOcr', () => {
     expect(res.highConfidence).toBe(true);
   });
 
+  it('requires Vision confirmation for non-roster words when a full series roster is loaded', () => {
+    const fullRoster: RosterEntry[] = Array.from({ length: 16 }, (_, i) => ({
+      name: `Character ${i}`,
+      alternatives: [],
+      imageUrl: `https://s4.anilist.co/c${i}.jpg`,
+      source: 'AniList',
+    }));
+    const items: OcrTextItem[] = [
+      { text: 'ENTER THE DUNGEON', box: { x: 100, y: 180, width: 190, height: 24 }, confidence: 0.94 },
+    ];
+    const res = extractCursorTargetFromOcr(items, 245, 192, fullRoster);
+    expect(res.matchedRosterEntry).toBeNull();
+    expect(res.highConfidence).toBe(false);
+  });
+
   it('strips stray CJK/non-Latin noise from multilingual PP-OCRv6 output', () => {
     const items: OcrTextItem[] = [
       { text: 'ARE YOU 口YOMOの...?', box: { x: 120, y: 180, width: 160, height: 24 }, confidence: 0.91 },
@@ -104,5 +119,60 @@ describe('extractCursorTargetFromOcr', () => {
     const res = extractCursorTargetFromOcr(items, 180, 192, TOKYO_GHOUL_ROSTER);
     expect(res.highConfidence).toBe(true);
     expect(res.matchedRosterEntry?.name).toBe('Renji Yomo');
+  });
+
+  it('matches concatenated manhwa names against hyphenated roster entries', () => {
+    const manhwaRoster: RosterEntry[] = [
+      {
+        name: 'Sung Jin-Woo',
+        alternatives: [],
+        favourites: 12000,
+        imageUrl: 'https://s4.anilist.co/jinwoo.jpg',
+        source: 'AniList',
+      },
+    ];
+    const items: OcrTextItem[] = [
+      { text: 'HEY JINWOO!', box: { x: 120, y: 180, width: 160, height: 24 }, confidence: 0.93 },
+    ];
+    const res = extractCursorTargetFromOcr(items, 210, 192, manhwaRoster);
+    expect(res.highConfidence).toBe(true);
+    expect(res.matchedRosterEntry?.name).toBe('Sung Jin-Woo');
+  });
+
+  it('picks the exact hovered name even when a more popular or 2-gram name is within 20px', () => {
+    const items: OcrTextItem[] = [
+      { text: 'KEN KANEKI, YOMO!', box: { x: 100, y: 180, width: 170, height: 24 }, confidence: 0.95 },
+    ];
+    const onYomo = extractCursorTargetFromOcr(items, 226, 192, TOKYO_GHOUL_ROSTER);
+    expect(onYomo.matchedRosterEntry?.name).toBe('Renji Yomo');
+    expect(onYomo.otherNames).toContain('Ken Kaneki');
+
+    const stacked: OcrTextItem[] = [
+      { text: 'KANEKI AND', box: { x: 140, y: 162, width: 110, height: 26 }, confidence: 0.94 },
+      { text: 'YOMO LEFT', box: { x: 140, y: 184, width: 110, height: 26 }, confidence: 0.94 },
+    ];
+    const onLine2Yomo = extractCursorTargetFromOcr(stacked, 165, 192, TOKYO_GHOUL_ROSTER);
+    expect(onLine2Yomo.matchedRosterEntry?.name).toBe('Renji Yomo');
+    expect(onLine2Yomo.otherNames).toContain('Ken Kaneki');
+
+    const tightPunct: OcrTextItem[] = [
+      { text: 'KANEKI/YOMO', box: { x: 130, y: 180, width: 120, height: 24 }, confidence: 0.93 },
+    ];
+    expect(extractCursorTargetFromOcr(tightPunct, 225, 192, TOKYO_GHOUL_ROSTER).matchedRosterEntry?.name).toBe('Renji Yomo');
+    expect(extractCursorTargetFromOcr(tightPunct, 155, 192, TOKYO_GHOUL_ROSTER).matchedRosterEntry?.name).toBe('Ken Kaneki');
+
+    const nonRosterUnderCursor: OcrTextItem[] = [
+      { text: 'TOUKA AND KOUTAROU', box: { x: 80, y: 180, width: 220, height: 24 }, confidence: 0.94 },
+    ];
+    const onKoutarou = extractCursorTargetFromOcr(nonRosterUnderCursor, 255, 192, TOKYO_GHOUL_ROSTER);
+    expect(onKoutarou.hoveredName).toBe('Koutarou');
+    expect(onKoutarou.otherNames).toContain('Touka Kirishima');
+
+    const botchedNonRoster: OcrTextItem[] = [
+      { text: 'HEY NAK0SH1!', box: { x: 120, y: 180, width: 150, height: 24 }, confidence: 0.88 },
+    ];
+    const onBotched = extractCursorTargetFromOcr(botchedNonRoster, 210, 192, TOKYO_GHOUL_ROSTER);
+    expect(onBotched.hoveredName).toBe('Nakoshi');
+    expect(onBotched.bubbleWords).toContain('Nakoshi');
   });
 });

@@ -19,6 +19,7 @@
     "https://atsu.moe/*",
     "https://*.atsu.moe/*",
     "https://openrouter.ai/*",
+    "https://opencode.ai/*",
     "https://graphql.anilist.co/*",
     "https://*.anilist.co/*",
     "https://api.jikan.moe/*",

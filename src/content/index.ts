@@ -106,7 +106,10 @@ async function cropCursorPatch(
   const rect = el.getBoundingClientRect();
   const patchSize = PATCH_SIZE;
   const host = location.hostname.toLowerCase().replace(/^www\./, '');
-  const nearSeam = el instanceof HTMLImageElement && (clientY - rect.top < 192 || rect.bottom - clientY < 192);
+  const nearSeam =
+    el instanceof HTMLImageElement &&
+    rect.height >= 400 &&
+    (clientY - rect.top < 192 || rect.bottom - clientY < 192);
   const memo = hostStrategyMem.get(host);
 
   // Tier 1: Direct canvas drawImage (0ms, works on MangaDex blob: & same-origin readers)
@@ -123,7 +126,10 @@ async function cropCursorPatch(
       const natH = el instanceof HTMLImageElement ? el.naturalHeight || rect.height : el.height || rect.height;
       const style = window.getComputedStyle(el);
       let box = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-      if (style.objectFit === 'contain' && natW > 0 && natH > 0 && rect.width > 0 && rect.height > 0) {
+      const isContained =
+        style.objectFit === 'contain' ||
+        (style.objectFit === 'scale-down' && (natW > rect.width || natH > rect.height));
+      if (isContained && natW > 0 && natH > 0 && rect.width > 0 && rect.height > 0) {
         const natAspect = natW / natH;
         const boxAspect = rect.width / rect.height;
         if (natAspect > boxAspect) {
@@ -140,7 +146,19 @@ async function cropCursorPatch(
       const cy = (clientY - box.top) * scaleY;
       const srcW = Math.max(64, Math.round(patchSize * scaleX));
       const srcH = Math.max(64, Math.round(patchSize * scaleY));
-      ctx.drawImage(el, cx - srcW / 2, cy - srcH / 2, srcW, srcH, 0, 0, patchSize, patchSize);
+      const sx = cx - srcW / 2;
+      const sy = cy - srcH / 2;
+      const clipX0 = Math.max(0, sx);
+      const clipY0 = Math.max(0, sy);
+      const clipX1 = Math.min(natW, sx + srcW);
+      const clipY1 = Math.min(natH, sy + srcH);
+      if (clipX1 > clipX0 && clipY1 > clipY0) {
+        const dx = ((clipX0 - sx) / srcW) * patchSize;
+        const dy = ((clipY0 - sy) / srcH) * patchSize;
+        const dw = ((clipX1 - clipX0) / srcW) * patchSize;
+        const dh = ((clipY1 - clipY0) / srcH) * patchSize;
+        ctx.drawImage(el, clipX0, clipY0, clipX1 - clipX0, clipY1 - clipY0, dx, dy, dw, dh);
+      }
 
       const hasLikelyText = checkCanvasTextPresence(canvas).hasLikelyText;
       const cleanCropDataUrl = encodeCanvasPatch(canvas, 0.85);
@@ -193,11 +211,11 @@ function startReader(initialSettings: Settings): void {
   let lookupInFlight = false;
   let croppingInFlight = false;
   let activeReqId: string | null = null;
-  let lastTriggerSpatial: { imgKey: string; normU: number; normV: number } | null = null;
+  let lastTriggerSpatial: { imgKey: string; normU: number; normV: number; width: number; height: number } | null = null;
   let activePortResponse: LookupResponse | null = null;
   let isTabSwitchLookup = false;
   let lookupPort: chrome.runtime.Port | null = null;
-  const spatialCache = new SpatialLookupCache(0.035, 64);
+  const spatialCache = new SpatialLookupCache(12, 64);
 
   const ensurePort = (): chrome.runtime.Port | null => {
     if (contextDead || !chrome.runtime?.id) return null;
@@ -211,19 +229,41 @@ function startReader(initialSettings: Settings): void {
         if (ev.reqId !== activeReqId || contextDead) return;
         const anchor = card.getAnchor();
         if (ev.type === 'STAGE_MATCH') {
-          activePortResponse = ev.response;
-          card.showResponse(ev.response, anchor.x, anchor.y, Boolean(ev.bioPending), {
-            preserveTabs: isTabSwitchLookup,
-          });
-          if (!isTabSwitchLookup && !ev.bioPending && ev.response.status === 'match' && lastTriggerSpatial) {
+          if (activePortResponse?.status === 'match' && ev.response.status === 'match') {
+            card.updateMatch(ev.response, Boolean(ev.bioPending));
+            const prevBio = activePortResponse?.candidates?.[0]?.bio ?? '';
+            const prevPortraits = activePortResponse?.candidates?.[0]?.portraits ?? [];
+            const nextCand = ev.response.candidates?.[0];
+            activePortResponse = nextCand
+              ? {
+                  ...activePortResponse,
+                  ...ev.response,
+                  candidates: [
+                    {
+                      ...nextCand,
+                      bio: nextCand.bio || prevBio,
+                      portraits: nextCand.portraits.length > 0 ? nextCand.portraits : prevPortraits,
+                    },
+                  ],
+                }
+              : ev.response;
+          } else {
+            activePortResponse = ev.response;
+            card.showResponse(ev.response, anchor.x, anchor.y, Boolean(ev.bioPending), {
+              preserveTabs: isTabSwitchLookup,
+            });
+          }
+          if (!isTabSwitchLookup && !ev.bioPending && activePortResponse.status === 'match' && lastTriggerSpatial) {
             spatialCache.set(
               currentSeriesId,
               currentCh,
               lastTriggerSpatial.imgKey,
               lastTriggerSpatial.normU,
               lastTriggerSpatial.normV,
-              ev.response,
-              0.015
+              activePortResponse,
+              8,
+              lastTriggerSpatial.width,
+              lastTriggerSpatial.height
             );
           }
         } else if (ev.type === 'STAGE_BIO_DELTA') {
@@ -244,7 +284,9 @@ function startReader(initialSettings: Settings): void {
               lastTriggerSpatial.normU,
               lastTriggerSpatial.normV,
               activePortResponse,
-              0.015
+              8,
+              lastTriggerSpatial.width,
+              lastTriggerSpatial.height
             );
           }
         } else if (ev.type === 'STAGE_PORTRAIT') {
@@ -254,7 +296,12 @@ function startReader(initialSettings: Settings): void {
           }
           card.updatePortrait(ev.portrait);
         } else if (ev.type === 'STAGE_NO_NAME') {
-          card.showSearchPanel(anchor.x, anchor.y, 'No name detected', ev.message, { scanVision: true });
+          card.showSearchPanel(anchor.x, anchor.y, 'Ask about a character', ev.message, {
+            scanVision: Boolean(ev.canRetryVision),
+            chapterContext: currentCh > 0 ? `Ch. 1–${currentCh}` : undefined,
+            suggestedWords: ev.suggestedWords,
+            showCastInitially: false,
+          });
         } else if (ev.type === 'STAGE_ERROR') {
           card.showResponse(ev.response, anchor.x, anchor.y, false);
         } else if (ev.type === 'STAGE_DONE') {
@@ -427,11 +474,14 @@ function startReader(initialSettings: Settings): void {
       if (!isHoldMove) {
         const loadingImg = observer.findLoadingImageAtPoint(x, y);
         if (loadingImg) {
+          const toastSeq = ++lookupSeq;
           card.showToast(x, y, 'Page image still loading…');
           loadingImg.addEventListener(
             'load',
             () => {
-              if (!contextDead && card.isVisible()) void triggerLookup(x, y, false, forceVision);
+              if (!contextDead && toastSeq === lookupSeq && card.isVisible()) {
+                void triggerLookup(x, y, false, forceVision);
+              }
             },
             { once: true }
           );
@@ -450,13 +500,13 @@ function startReader(initialSettings: Settings): void {
     anchorMediaTop = rect.top;
     const normU = (x - rect.left) / Math.max(1, rect.width);
     const normV = (y - rect.top) / Math.max(1, rect.height);
-    lastTriggerSpatial = { imgKey: media.imgKey, normU, normV };
+    lastTriggerSpatial = { imgKey: media.imgKey, normU, normV, width: rect.width, height: rect.height };
     activePortResponse = null;
     isTabSwitchLookup = false;
     card.resetTabGroup();
 
     if (!forceVision && currentSeriesId && lastRegisteredUrl === routeKey(location.href)) {
-      const cached = spatialCache.find(currentSeriesId, currentCh, media.imgKey, normU, normV, 0.035);
+      const cached = spatialCache.find(currentSeriesId, currentCh, media.imgKey, normU, normV, 12, rect.width, rect.height);
       if (cached) {
         lastHoveredSpot = { ch: currentCh, img: media.imgIndex };
         card.showResponse(cached, x, y, false);
@@ -500,8 +550,10 @@ function startReader(initialSettings: Settings): void {
 
       if (!forceVision && !crop.hasLikelyText) {
         lookupInFlight = false;
-        card.showSearchPanel(x, y, 'No bubble text detected', 'Search the series cast or scan with Vision AI.', {
+        card.showSearchPanel(x, y, 'Ask about a character', 'No text detected here. Type any name or scan with Vision.', {
           scanVision: true,
+          chapterContext: currentCh > 0 ? `Ch. 1–${currentCh}` : undefined,
+          showCastInitially: false,
         });
         return;
       }
@@ -560,7 +612,7 @@ function startReader(initialSettings: Settings): void {
     if (hoverTimer && Math.hypot(e.clientX - timerAnchor.x, e.clientY - timerAnchor.y) <= 6) {
       return;
     }
-    if ((card.isVisible() || lookupInFlight) && Math.hypot(e.clientX - lastTriggerPos.x, e.clientY - lastTriggerPos.y) <= 28) {
+    if ((card.isVisible() || lookupInFlight) && Math.hypot(e.clientX - lastTriggerPos.x, e.clientY - lastTriggerPos.y) <= 16) {
       return;
     }
 
@@ -613,7 +665,10 @@ function startReader(initialSettings: Settings): void {
           void (async () => {
             await ensureSeriesInfo();
             const pos = hasMouse ? lastMouse : { x: window.innerWidth / 2 - 170, y: 80 };
-            card.showSearchPanel(pos.x, pos.y, 'Search Cast', `Lookup any character up to Ch. ${currentCh || '?'}:`);
+            card.showSearchPanel(pos.x, pos.y, 'Quick Lookup', 'Type any character name (roster or not).', {
+              chapterContext: currentCh > 0 ? `Ch. 1–${currentCh}` : undefined,
+              showCastInitially: true,
+            });
           })();
         }
         return;

@@ -9,6 +9,29 @@ ort.env.wasm.proxy = false;
 let ocrService: PaddleOcrService | null = null;
 let initPromise: Promise<PaddleOcrService> | null = null;
 
+const DET_PADDING_VERTICAL = 0.45;
+const DET_PADDING_HORIZONTAL = 0.2;
+
+function unpadDetectedBox(
+  box: { x: number; y: number; width: number; height: number },
+  canvasW: number,
+  canvasH: number
+): { x: number; y: number; width: number; height: number } {
+  const estTextH = box.height / (1 + 2 * DET_PADDING_VERTICAL);
+  const padV = Math.round(estTextH * DET_PADDING_VERTICAL);
+  const padH = Math.min(Math.round(estTextH * DET_PADDING_HORIZONTAL), Math.floor(box.width * 0.3));
+  const left = box.x > 0 ? box.x + padH : box.x;
+  const right = box.x + box.width < canvasW ? box.x + box.width - padH : box.x + box.width;
+  const top = box.y > 0 ? box.y + padV : box.y;
+  const bottom = box.y + box.height < canvasH ? box.y + box.height - padV : box.y + box.height;
+  return {
+    x: left,
+    y: top,
+    width: Math.max(4, right - left),
+    height: Math.max(4, bottom - top),
+  };
+}
+
 async function getOcrService(ortPath: string, modelsBaseUrl: string): Promise<PaddleOcrService> {
   if (ocrService?.isInitialized()) return ocrService;
   if (!initPromise) {
@@ -28,8 +51,8 @@ async function getOcrService(ortPath: string, modelsBaseUrl: string): Promise<Pa
         detection: {
           maxSideLength: 480,
           minimumAreaThreshold: 12,
-          paddingVertical: 0.45,
-          paddingHorizontal: 0.2,
+          paddingVertical: DET_PADDING_VERTICAL,
+          paddingHorizontal: DET_PADDING_HORIZONTAL,
         },
         recognition: {
           charactersDictionary: [],
@@ -96,12 +119,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       const result = await service.recognize(canvas, { flatten: true });
       const items: OcrTextItem[] = (result.results ?? []).map((r) => ({
         text: r.text,
-        box: {
-          x: r.box.x,
-          y: r.box.y,
-          width: r.box.width,
-          height: r.box.height,
-        },
+        box: unpadDetectedBox(r.box, canvas.width, canvas.height),
         confidence: r.confidence,
       }));
       self.postMessage({ id: msg.id, items, elapsedMs: Math.round(performance.now() - t0) });

@@ -109,5 +109,16 @@ describe('detectReaderPage', () => {
       ch: 1044,
       site: 'generic',
     });
+
+    const ep = detectReaderPage(
+      'https://example-manga.org/read/solo-leveling/episode-45',
+      'Solo Leveling Ep. 45 - Read Manga Online'
+    );
+    expect(ep).toEqual({
+      seriesId: 'solo leveling',
+      seriesTitle: 'Solo Leveling',
+      ch: 45,
+      site: 'generic',
+    });
   });
 });

@@ -206,12 +206,54 @@ const CARD_STYLES = `
   padding: 6px 8px;
   font-size: 12px;
 }
+.ask-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ask-row .search-input {
+  flex: 1;
+  min-width: 0;
+}
+.ask-submit {
+  appearance: none;
+  flex: 0 0 auto;
+  background: #2b2419;
+  color: #e0a458;
+  border: 1px solid rgba(224, 164, 88, 0.55);
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ask-submit:hover {
+  background: #362d1e;
+  border-color: #e0a458;
+}
+.ask-submit:focus-visible {
+  outline: 2px solid #e0a458;
+  outline-offset: 2px;
+}
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.chip-label {
+  font-size: 11px;
+  color: #8c8b85;
+}
 .search-results {
   display: flex;
   flex-direction: column;
   gap: 4px;
   max-height: 150px;
   overflow-y: auto;
+}
+.search-results:empty {
+  display: none;
 }
 .search-row-btn {
   appearance: none;
@@ -229,8 +271,11 @@ const CARD_STYLES = `
   font-size: 12px;
   cursor: pointer;
 }
-.search-row-btn:hover {
+.search-row-btn:hover,
+.search-row-btn.active {
+  background: #2b2419;
   border-color: #e0a458;
+  color: #f2efe9;
 }
 .loading-pill {
   display: inline-flex;
@@ -272,6 +317,13 @@ export class HoverCardController {
   private tabResponses = new Map<string, LookupResponse>();
   private pendingTabName: string | null = null;
   private activeInputEnter: (() => void) | null = null;
+  private searchSeq = 0;
+  private onFullscreenChange = () => {
+    const target = (document.fullscreenElement as HTMLElement | null) ?? document.documentElement;
+    if (this.host.parentElement !== target) {
+      target.appendChild(this.host);
+    }
+  };
 
   constructor(private readonly actions: HoverCardActions, mountParent: HTMLElement = document.documentElement) {
     this.host = document.createElement('div');
@@ -302,12 +354,7 @@ export class HoverCardController {
     });
 
     mountParent.appendChild(this.host);
-    document.addEventListener('fullscreenchange', () => {
-      const target = (document.fullscreenElement as HTMLElement | null) ?? document.documentElement;
-      if (this.host.parentElement !== target) {
-        target.appendChild(this.host);
-      }
-    });
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
   }
 
   isPointerInside(): boolean {
@@ -401,6 +448,65 @@ export class HoverCardController {
     this.renderPortraitInto(this.portraitEl, portrait, Boolean(cand?.portraitShielded));
   }
 
+  updateMatch(response: LookupResponse, bioPending = false): void {
+    if (response.status !== 'match' || !response.candidates?.[0] || !this.currentResponse?.candidates?.[0]) {
+      this.showResponse(response, this.lastAnchor.x, this.lastAnchor.y, bioPending, { preserveTabs: this.tabGroup.length > 1 });
+      return;
+    }
+    const prev = this.currentResponse.candidates[0];
+    const next = response.candidates[0];
+    const prevLow = prev.canonicalName.toLowerCase();
+    const nextLow = next.canonicalName.toLowerCase();
+    const queryLow = response.queryName?.toLowerCase();
+
+    // Update tab label in place so late canonical renames (e.g. "Yomo" -> "Renji Yomo") never duplicate tabs
+    if (prevLow !== nextLow && !this.tabGroup.some((t) => t.toLowerCase() === nextLow)) {
+      const idx = this.tabGroup.findIndex((t) => {
+        const low = t.toLowerCase();
+        return low === prevLow || (queryLow !== undefined && low === queryLow);
+      });
+      if (idx >= 0) this.tabGroup[idx] = next.canonicalName;
+    }
+
+    const mergedBio = next.bio || prev.bio;
+    const mergedPortraits = next.portraits.length > 0 ? next.portraits : prev.portraits;
+    const mergedCandidate: ResolvedCharacter = {
+      ...prev,
+      ...next,
+      bio: mergedBio,
+      portraits: mergedPortraits,
+      portraitShielded: next.portraitShielded ?? prev.portraitShielded,
+    };
+    const mergedResponse: LookupResponse = {
+      ...this.currentResponse,
+      ...response,
+      candidates: [mergedCandidate],
+    };
+    this.currentResponse = mergedResponse;
+    this.tabResponses.set(nextLow, mergedResponse);
+    if (prevLow !== nextLow) this.tabResponses.set(prevLow, mergedResponse);
+    if (queryLow) this.tabResponses.set(queryLow, mergedResponse);
+
+    const nameEl = this.root.querySelector<HTMLElement>('.name');
+    if (nameEl) nameEl.textContent = mergedCandidate.canonicalName;
+
+    const tabsEl = this.root.querySelector<HTMLElement>('.tabs');
+    if (tabsEl && this.tabGroup.length > 1) {
+      tabsEl.replaceWith(this.buildTabsEl(mergedCandidate.canonicalName));
+    }
+
+    if (next.portraits.length > 0 && this.portraitEl && !this.portraitEl.classList.contains('has-img')) {
+      this.renderPortraitInto(
+        this.portraitEl,
+        next.portraits[next.portraits.length - 1],
+        Boolean(mergedCandidate.portraitShielded)
+      );
+    }
+    if (mergedBio && this.bioEl && this.bioEl.textContent !== mergedBio) {
+      this.updateBio(mergedBio);
+    }
+  }
+
   resetTabGroup(): void {
     this.tabGroup = [];
     this.tabResponses.clear();
@@ -488,7 +594,18 @@ export class HoverCardController {
     }
   }
 
-  showSearchPanel(x: number, y: number, heading: string, subtitle: string, opts?: { scanVision?: boolean }): void {
+  showSearchPanel(
+    x: number,
+    y: number,
+    heading: string,
+    subtitle: string,
+    opts?: {
+      scanVision?: boolean;
+      chapterContext?: string;
+      suggestedWords?: string[];
+      showCastInitially?: boolean;
+    }
+  ): void {
     this.lastAnchor = { x, y };
     this.currentResponse = { status: 'error', message: subtitle };
     this.portraitEl = null;
@@ -504,59 +621,169 @@ export class HoverCardController {
     const box = document.createElement('div');
     box.className = 'status-box';
 
+    const headRow = document.createElement('div');
+    headRow.className = 'name-row';
+    headRow.style.marginBottom = '0';
     const title = document.createElement('div');
     title.className = 'name';
     title.textContent = heading;
+    headRow.appendChild(title);
+    if (opts?.chapterContext) {
+      const chBadge = document.createElement('span');
+      chBadge.className = 'ch-badge';
+      chBadge.textContent = opts.chapterContext;
+      headRow.appendChild(chBadge);
+    }
+    box.appendChild(headRow);
 
-    const sub = document.createElement('div');
-    sub.className = 'muted';
-    sub.textContent = subtitle;
-    box.append(title, sub);
+    if (subtitle) {
+      const sub = document.createElement('div');
+      sub.className = 'muted';
+      sub.textContent = subtitle;
+      box.appendChild(sub);
+    }
 
-    let searchInput: HTMLInputElement | null = null;
-    if (this.actions.onSearchLocal) {
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'search-input';
-      input.placeholder = 'Search character name…';
-      input.setAttribute('aria-label', 'Search character name');
-      searchInput = input;
+    const listboxId = 'manga-lens-cast-listbox';
+    const askRow = document.createElement('div');
+    askRow.className = 'ask-row';
 
-      const resultsBox = document.createElement('div');
-      resultsBox.className = 'search-results';
-      let firstResultName: string | null = null;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'search-input';
+    input.placeholder = 'Type any character name…';
+    input.setAttribute('aria-label', 'Character name to look up');
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', listboxId);
+    input.setAttribute('aria-expanded', 'false');
 
-      const runSearch = async (q: string) => {
-        if (!this.actions.onSearchLocal) return;
-        const rows = await this.actions.onSearchLocal(q);
-        firstResultName = rows[0]?.displayName ?? null;
+    const askBtn = document.createElement('button');
+    askBtn.type = 'button';
+    askBtn.className = 'ask-submit';
+    askBtn.textContent = 'Ask';
+    askRow.append(input, askBtn);
+    box.appendChild(askRow);
+
+    const words = (opts?.suggestedWords ?? []).filter((w) => w.trim().length > 0).slice(0, 5);
+    if (words.length > 0) {
+      const chipRow = document.createElement('div');
+      chipRow.className = 'chip-group';
+      const lbl = document.createElement('span');
+      lbl.className = 'chip-label';
+      lbl.textContent = 'Bubble:';
+      chipRow.appendChild(lbl);
+      for (const w of words) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'action-btn';
+        chip.textContent = w;
+        chip.addEventListener('click', () => this.actions.onSelectOtherName(w));
+        chipRow.appendChild(chip);
+      }
+      box.appendChild(chipRow);
+    }
+
+    const resultsBox = document.createElement('div');
+    resultsBox.id = listboxId;
+    resultsBox.className = 'search-results';
+    resultsBox.setAttribute('role', 'listbox');
+    resultsBox.setAttribute('aria-label', 'Matching characters');
+
+    let resultNames: string[] = [];
+    let rowButtons: HTMLButtonElement[] = [];
+    let activeIdx = -1;
+
+    const clearActiveRow = () => {
+      activeIdx = -1;
+      for (const b of rowButtons) {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      }
+      input.removeAttribute('aria-activedescendant');
+    };
+
+    const setActiveRow = (idx: number, scroll = false) => {
+      if (rowButtons.length === 0) {
+        clearActiveRow();
+        return;
+      }
+      const bounded = ((idx % rowButtons.length) + rowButtons.length) % rowButtons.length;
+      activeIdx = bounded;
+      for (let i = 0; i < rowButtons.length; i++) {
+        const isAct = i === bounded;
+        rowButtons[i].classList.toggle('active', isAct);
+        rowButtons[i].setAttribute('aria-selected', String(isAct));
+      }
+      input.setAttribute('aria-activedescendant', rowButtons[bounded].id);
+      if (scroll) {
+        rowButtons[bounded].scrollIntoView?.({ block: 'nearest' });
+      }
+    };
+
+    const runSearch = async (q: string) => {
+      const trimmed = q.trim();
+      const seq = ++this.searchSeq;
+      if (!this.actions.onSearchLocal || (!trimmed && !opts?.showCastInitially)) {
+        resultNames = [];
+        rowButtons = [];
+        activeIdx = -1;
         resultsBox.replaceChildren();
-        for (const r of rows) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'search-row-btn';
-          const nameSpan = document.createElement('span');
-          nameSpan.textContent = r.displayName;
-          btn.append(nameSpan);
-          btn.addEventListener('click', () => this.actions.onSelectOtherName(r.displayName));
-          resultsBox.appendChild(btn);
-        }
-      };
-
-      const submitSearch = () => {
-        const target = firstResultName || input.value.trim();
-        if (target) this.actions.onSelectOtherName(target);
-      };
-      this.activeInputEnter = submitSearch;
-
-      input.addEventListener('input', () => void runSearch(input.value));
-      input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          submitSearch();
-        }
+        input.removeAttribute('aria-activedescendant');
+        input.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      const limit = opts?.showCastInitially ? 6 : 4;
+      const rows = (await this.actions.onSearchLocal(trimmed)).slice(0, limit);
+      if (seq !== this.searchSeq || !resultsBox.isConnected) return;
+      resultNames = rows.map((r) => r.displayName);
+      rowButtons = [];
+      activeIdx = -1;
+      resultsBox.replaceChildren();
+      input.removeAttribute('aria-activedescendant');
+      input.setAttribute('aria-expanded', String(rows.length > 0));
+      rows.forEach((r, i) => {
+        const btn = document.createElement('button');
+        btn.id = `${listboxId}-opt-${i}`;
+        btn.type = 'button';
+        btn.className = 'search-row-btn';
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', 'false');
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = r.displayName;
+        btn.append(nameSpan);
+        btn.addEventListener('pointerenter', () => setActiveRow(i, false));
+        btn.addEventListener('click', () => this.actions.onSelectOtherName(r.displayName));
+        resultsBox.appendChild(btn);
+        rowButtons.push(btn);
       });
-      box.append(input, resultsBox);
+    };
+
+    // Enter / Ask always looks up what the user typed unless they explicitly arrow-selected a roster suggestion
+    const submitSearch = () => {
+      const target = activeIdx >= 0 ? resultNames[activeIdx] : input.value.trim();
+      if (target) this.actions.onSelectOtherName(target);
+    };
+    this.activeInputEnter = submitSearch;
+
+    askBtn.addEventListener('click', submitSearch);
+    input.addEventListener('input', () => {
+      clearActiveRow();
+      void runSearch(input.value);
+    });
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        if (rowButtons.length > 0) setActiveRow(activeIdx + 1, true);
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        if (rowButtons.length > 0) setActiveRow(activeIdx <= 0 ? rowButtons.length - 1 : activeIdx - 1, true);
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submitSearch();
+      }
+    });
+    box.appendChild(resultsBox);
+    if (opts?.showCastInitially) {
       void runSearch('');
     }
 
@@ -575,14 +802,12 @@ export class HoverCardController {
     card.appendChild(box);
     this.root.appendChild(card);
     this.position(x, y);
-    if (searchInput) {
-      const el = searchInput;
-      el.focus({ preventScroll: true });
-      requestAnimationFrame(() => el.focus({ preventScroll: true }));
-    }
+    input.focus({ preventScroll: true });
+    requestAnimationFrame(() => input.focus({ preventScroll: true }));
   }
 
   hide(): void {
+    this.searchSeq++;
     this.host.style.display = 'none';
     this.pointerInside = false;
     this.currentResponse = null;
@@ -593,10 +818,12 @@ export class HoverCardController {
   }
 
   destroy(): void {
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     this.host.remove();
   }
 
   private renderPortraitInto(frame: HTMLDivElement, portrait: ResolvedPortrait, shielded: boolean): void {
+    if (!portrait?.dataUrl) return;
     frame.replaceChildren();
     frame.classList.add('has-img');
     frame.classList.remove('revealed');
@@ -625,6 +852,8 @@ export class HoverCardController {
   private buildTabsEl(activeName: string): HTMLDivElement {
     const tabs = document.createElement('div');
     tabs.className = 'tabs';
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Detected characters');
     const activeLow = activeName.toLowerCase();
 
     for (const tabName of this.tabGroup) {
@@ -632,6 +861,8 @@ export class HoverCardController {
       btn.type = 'button';
       const isActive = tabName.toLowerCase() === activeLow;
       btn.className = isActive ? 'tab active' : 'tab';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(isActive));
       btn.textContent = tabName;
       if (!isActive) {
         btn.addEventListener('click', () => {
@@ -668,7 +899,7 @@ export class HoverCardController {
       title.className = 'name';
       title.textContent =
         res.status === 'no_key'
-          ? 'OpenRouter key required'
+          ? 'API key required'
           : res.status === 'rate_limited'
             ? 'Rate limit paused'
             : res.status === 'ambiguous'
