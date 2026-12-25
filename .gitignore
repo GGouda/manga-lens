@@ -2,7 +2,7 @@
 node_modules/
 dist/
 
-# Downloaded ONNX OCR weights (~31 MB, auto-fetched by `npm run build`)
+# Downloaded surgical ONNX/ORT OCR weights (~11.5 MB, auto-fetched by `npm run build`)
 public/models/*.ort
 public/models/*.txt
 

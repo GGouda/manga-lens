@@ -33,7 +33,7 @@ npm install
 npm run build
 ```
 
-`npm run build` automatically downloads the PP-OCRv6 Small `.ort` models (~31 MB) into `public/models/` and compiles the extension into `dist/`.
+`npm run build` automatically downloads the weight-surgically optimized [PP-OCRv6 Small EN `.ort` models](https://github.com/GGouda/pp-ocrv6-small-en-ort/releases/tag/v1.0.0) (~11.5 MB, down from ~31 MB) into `public/models/` and compiles the extension into `dist/`.
 
 ### Load in Chrome
 
